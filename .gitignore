@@ -56,3 +56,7 @@ Reports/
 
 # Zip
 *.zipmake_secrets.py
+
+# Test coverage output
+.coverage
+htmlcov/
