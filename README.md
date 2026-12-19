@@ -26,7 +26,7 @@ TerraVision AI is a research-grade **prototype**, not a validated production sys
 demonstrates an end-to-end ML engineering pipeline:
 
 1. A small Spatio-Temporal Transformer (~25K params) trained on **synthetic** NDVI/climate/yield
-   data with a hand-specified generative formula (see [Known Issues](#-known-issues--honest-limitations)) — this
+   data with a hand-specified generative formula (see [Known Issues](#-known-issues--honest-limitations)): this
    is a proof-of-architecture, not a model validated against real-world yield ground truth.
 2. A live satellite/climate data pipeline via Google Earth Engine (Sentinel-2, ERA5-Land),
    with a transparent, labeled fallback to demo data when GEE access is unavailable.
@@ -34,7 +34,7 @@ demonstrates an end-to-end ML engineering pipeline:
    schemas, auto-generated OpenAPI docs, real MC Dropout uncertainty quantification.
 4. **New:** an LLM tool-calling agent (Groq / Llama 3.3 70B) that lets you ask natural-language
    questions about a field, which calls the real pipeline as a tool and reasons over the actual
-   returned numbers — with guardrails against fabrication and an automated eval suite.
+   returned numbers, with guardrails against fabrication and an automated eval suite.
 
 Every claim below is described at the level of confidence it actually deserves. Where something
 is a placeholder, a fallback, or a known gap, it's labeled as such rather than glossed over.
@@ -64,7 +64,7 @@ is a placeholder, a fallback, or a known gap, it's labeled as such rather than g
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│                  TerraVision AI — Multi-Tier Architecture                │
+│                  TerraVision AI: Multi-Tier Architecture                │
 ├──────────────────┬──────────────────────┬────────────────────────────────┤
 │     TIER 1       │      TIER 2          │          TIER 3                │
 │  Data Acquisition│  Inference Engine    │  Agent / Deployment            │
@@ -80,7 +80,7 @@ is a placeholder, a fallback, or a known gap, it's labeled as such rather than g
 └──────────────────┴──────────────────────┴────────────────────────────────┘
 ```
 
-Both the real inference path and the GEE data path have **transparent fallback modes** —
+Both the real inference path and the GEE data path have **transparent fallback modes** 
 `model_mode: "trained" | "mock"` and `gee_mode: "live" | "demo"` are returned on every API
 response, so nothing is silently faked.
 
@@ -112,7 +112,7 @@ class TerraVisionTransformer(torch.nn.Module):
 | Multi-Head Self-Attention | 64, 4 heads (d_k = 16) | 16,384 |
 | FFN Layer 1 (Linear + GELU) | 64 → 128 | 8,320 |
 | FFN Layer 2 (Linear) | 128 → 1 | 129 |
-| **Total Trainable Parameters** | — | **25,089** |
+| **Total Trainable Parameters** | - | **25,089** |
 
 A V2 variant (`TerraVisionTransformerV2`) extends this to a genuine 6-month time-series input
 with temporal attention, rather than a single observation.
@@ -126,7 +126,7 @@ with temporal attention, rather than a single observation.
 git clone https://github.com/ahmedabbas52233-a11y/TerraVision-AI.git
 cd TerraVision-AI
 
-# 2. Install dependencies (use a virtualenv — see note below)
+# 2. Install dependencies (use a virtualenv: see note below)
 python -m venv venv
 source venv/bin/activate   # Windows: venv\Scripts\activate
 pip install -r requirements.txt
@@ -135,7 +135,7 @@ pip install -r requirements.txt
 cp .env.example .env
 # edit .env: set TERRAVISION_API_KEY, GROQ_API_KEY (for the agent), etc.
 
-# 4. (Optional) Authenticate Earth Engine — without this, the API runs in
+# 4. (Optional) Authenticate Earth Engine: without this, the API runs in
 #    transparent demo mode using labeled placeholder satellite data
 earthengine authenticate
 
@@ -148,7 +148,7 @@ streamlit run app.py
 ```
 
 **Windows note:** use `127.0.0.1` rather than `localhost` when configuring `TERRAVISION_BASE_URL`
-— Windows can resolve `localhost` to IPv6 first, causing spurious connection failures against an
+- Windows can resolve `localhost` to IPv6 first, causing spurious connection failures against an
 IPv4-only server.
 
 ---
@@ -165,7 +165,7 @@ curl -s -X POST http://127.0.0.1:8000/v1/predict \
   -d '{"lat":31.5204,"lon":74.3587,"crop":"Wheat","include_report":true}'
 ```
 
-**Every response includes explicit mode flags** — no silent fallbacks:
+**Every response includes explicit mode flags**: no silent fallbacks:
 
 ```json
 {
@@ -185,7 +185,7 @@ curl -s -X POST http://127.0.0.1:8000/v1/predict \
 ## 🤖 LLM Agent Layer
 
 An agentic layer on top of `/v1/predict`: ask natural-language questions about crop yield, and
-the agent calls the real pipeline as a tool, then reasons over the actual returned data —
+the agent calls the real pipeline as a tool, then reasons over the actual returned data -
 never fabricating NDVI, yield, or climate numbers.
 
 **Stack:** Groq (Llama 3.3 70B) · raw OpenAI-compatible function-calling · Python
@@ -208,8 +208,8 @@ citing the tool's actual returned numbers.
 parameters, non-data questions, and multi-location reasoning.
 
 **Known limitation:** the invalid-coordinate case is intermittently flaky across repeated runs
-(observed 4–5 / 5 passing). LLM-generated tool arguments don't always relay the user's raw input
-verbatim — the model occasionally "corrects" malformed values before they reach client-side
+(observed 4-5 / 5 passing). LLM-generated tool arguments don't always relay the user's raw input
+verbatim: the model occasionally "corrects" malformed values before they reach client-side
 validation, rather than passing them through as-is. A more robust fix would pre-parse numeric
 fields from the user's raw text via regex, bypassing model-generated arguments for
 validation-critical parameters. Documented here as a known class of tool-calling reliability
@@ -240,7 +240,7 @@ C_ag = ŷ × BCEF × CF ≈ ŷ × 0.47   (Mg C/ha)
 | `BCEF` | Biomass Conversion and Extension Factor | ≈ 1.0 |
 | `CF` | IPCC carbon fraction of dry matter | 0.47 |
 
-This is a standard, published conversion factor applied to the model's yield output — the
+This is a standard, published conversion factor applied to the model's yield output: the
 formula itself is real and correctly cited; the yield feeding into it is currently
 synthetic-data-trained (see Known Issues).
 
@@ -250,10 +250,10 @@ synthetic-data-trained (see Known Issues).
 
 | NDVI Range | Classification | Recommended Action |
 |---|---|---|
-| NDVI < 0.20 | 🔴 Critical — Low Density | Immediate nitrogen-based soil enrichment |
+| NDVI < 0.20 | 🔴 Critical: Low Density | Immediate nitrogen-based soil enrichment |
 | 0.20 ≤ NDVI < 0.30 | 🟠 Stressed Vegetation | Targeted fertiliser + irrigation audit |
 | 0.30 ≤ NDVI < 0.60 | 🔵 Normal Growth Cycle | Standard practices; monitor in 14 days |
-| NDVI ≥ 0.60 | 🟢 Optimal — High Activity | Maintain regime; begin harvest planning |
+| NDVI ≥ 0.60 | 🟢 Optimal: High Activity | Maintain regime; begin harvest planning |
 
 ---
 
@@ -265,7 +265,7 @@ synthetic-data-trained (see Known Issues).
   performance. Treat this as a proof-of-architecture, not a benchmarked yield predictor.
 - **GEE project is not currently registered for Earth Engine access** (free-tier limitation);
   NDVI/satellite data falls back to labeled demo values (`gee_mode: "demo"`).
-- **Agent eval flakiness** — see [LLM Agent Layer](#-llm-agent-layer) above.
+- **Agent eval flakiness**: see [LLM Agent Layer](#-llm-agent-layer) above.
 
 **Resolved:** `train.py` was previously out of sync with `core.py` (referenced a removed
 `YIELD_MAX` constant and an outdated model layer/`ConfidenceResult` shape), so committed
@@ -273,7 +273,7 @@ checkpoints failed to load and the API ran on a mock-inference fallback. `train.
 rewritten to train against `compute_yield()`'s actual NDVI-based scaling, and both V1 and V2
 checkpoints have been retrained and verified to load cleanly (`model_mode: "trained"` in
 API responses). The mock-inference fallback in `api.py` remains in place as a graceful
-degradation path — e.g. if a checkpoint file goes missing — not as the primary code path.
+degradation path (e.g. if a checkpoint file goes missing), not as the primary code path.
 
 ---
 
@@ -281,8 +281,8 @@ degradation path — e.g. if a checkpoint file goes missing — not as the prima
 
 - API key comparison uses constant-time comparison (`hmac.compare_digest`) to avoid timing
   side-channels.
-- The insecure default API key (`dev-insecure-key`) is rejected outside `TERRAVISION_ENV=development`
-  — the app refuses to start with the default key set in a non-development environment.
+- The insecure default API key (`dev-insecure-key`) is rejected outside `TERRAVISION_ENV=development`;
+ the app refuses to start with the default key set in a non-development environment.
 - CORS is locked to explicit origins outside development mode.
 - `.env` is git-ignored; use `.env.example` as a template and never commit real secrets.
 - Docker deployments should use `--env-file` rather than passing secrets as inline `-e` flags
@@ -299,19 +299,19 @@ degradation path — e.g. if a checkpoint file goes missing — not as the prima
 | Loss | MSE |
 | Training data | Synthetic (see Known Issues) |
 | Satellite source | Sentinel-2 SR Harmonized (GEE), demo fallback available |
-| Agent LLM | Groq — Llama 3.3 70B |
+| Agent LLM | Groq: Llama 3.3 70B |
 
 ---
 
 ## 🆕 Version History
 
-**v3.0.0** — ERA5-Land climate correction, FastAPI REST wrapper, NDVI heatmap tile layer,
+**v3.0.0**: ERA5-Land climate correction, FastAPI REST wrapper, NDVI heatmap tile layer,
 `core.py` refactor (shared logic for `app.py`/`api.py`). *(Introduced the train/core drift
 documented above.)*
-**v3.1.0 (this update)** — LLM tool-calling agent layer with guardrails and automated eval;
+**v3.1.0 (this update)**: LLM tool-calling agent layer with guardrails and automated eval;
 mock-inference fallback for graceful degradation; security hardening (constant-time key
 comparison, fail-closed default key); README rewritten for accuracy.
-**v2.0** — GELU activation, dropout, Xavier init, Soybean support, `weights_only=True` security
+**v2.0**: GELU activation, dropout, Xavier init, Soybean support, `weights_only=True` security
 fix (CVE-2024-40715).
 
 ---
@@ -327,8 +327,8 @@ pre-validation for the agent layer.
 
 ## 👤 Author
 
-**Ahmad Abbas Hussain** — AI & Full-Stack Developer
-[Email](mailto:ahmedabbas52233@gmail.com) · [LinkedIn](https://www.linkedin.com/in/ahmad-abbas-hussain-7000151a3/) · [GitHub](https://github.com/ahmedabbas52233-a11y)
+**Ahmad Abbas Hussain**: AI & Full-Stack Developer
+[Email](mailto:ahmedabbas52233@gmail.com) · [LinkedIn](https://www.linkedin.com/in/ahmad-abbas-h-7000151a3/) · [GitHub](https://github.com/ahmedabbas52233-a11y)
 
 ---
 
@@ -347,4 +347,4 @@ appropriate credit. Commercial enquiries: [ahmedabbas52233@gmail.com](mailto:ahm
 > planning, insurance, or policy formulation. Software provided "AS IS" without warranty of any
 > kind.
 >
-> — *Ahmad Abbas Hussain, 2026*
+> *Ahmad Abbas Hussain, 2026*
