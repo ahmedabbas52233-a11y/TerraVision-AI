@@ -356,6 +356,15 @@ class TestPredictSuccess:
         assert body["yield_adj_t_ha"] >= 0.0
         assert body["carbon_mg_c_ha"] >= 0.0
 
+    @pytest.mark.parametrize(
+        ("crop", "trained"),
+        [("Wheat", True), ("Maize", True), ("Rice", False), ("Soybean", False)],
+    )
+    def test_crop_in_training_data_flag(self, client, mock_inference, crop, trained):
+        payload = {**VALID_PAYLOAD, "crop": crop}
+        body = client.post("/v1/predict", json=payload, headers=HEADERS_OK).json()
+        assert body["crop_in_training_data"] is trained
+
     def test_predict_carbon_fraction_correct(self, client, mock_inference):
         body = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
         assert body["carbon_fraction"] == pytest.approx(0.47, abs=1e-6)
@@ -415,6 +424,13 @@ class TestPredictErrors:
         assert "yield_adj_t_ha" in body
         assert "confidence_pct" in body
         assert body["model_mode"] == "mock"
+
+    def test_mock_mode_never_claims_training_data(self, client):
+        with patch("api._MODEL_READY", False):
+            body = client.post(
+                "/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK
+            ).json()
+        assert body["crop_in_training_data"] is False
 
     def test_mock_mode_is_deterministic_per_field(self, client):
         with patch("api._MODEL_READY", False):

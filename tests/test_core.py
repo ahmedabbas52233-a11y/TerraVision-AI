@@ -233,6 +233,27 @@ class TestPredictYield:
         assert len(results) == 20
         assert all(r == pytest.approx(expected) for r in results)
 
+    def test_v2_skips_era5_correction(self, shipped_model):
+        # The real-data model already sees weather; the extra correction hurt it.
+        feats = get_live_features_v2(31.5, 74.3, "Wheat")
+        hot_dry = {"temp_c": 40.0, "precip_mm_month": 1.0, "source": "era5-land"}
+        _, base, adj, _ = predict_yield(shipped_model, feats, "Wheat", hot_dry, 5)
+        assert adj == pytest.approx(base)
+
+    def test_v1_still_applies_era5_correction(self):
+        model = TerraVisionTransformer().eval()
+        feats = get_live_features(31.5, 74.3, "Wheat")
+        hot_dry = {"temp_c": 40.0, "precip_mm_month": 1.0, "source": "era5-land"}
+        _, base, adj, _ = predict_yield(model, feats, "Wheat", hot_dry, 5)
+        assert adj < base
+
+    def test_shipped_model_has_fitted_input_scaling(self, shipped_model):
+        assert not torch.allclose(shipped_model.feat_std, torch.ones(3))
+
+    def test_v2_demo_soil_moisture_is_volumetric(self):
+        seq = get_live_features_v2(31.5, 74.3, "Wheat")
+        assert all(0.05 <= month[2] <= 0.45 for month in seq)
+
     def test_v1_model_path(self):
         model = TerraVisionTransformer().eval()
         feats = get_live_features(31.5, 74.3, "Rice")

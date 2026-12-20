@@ -7,6 +7,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The V2 model is retrained on real yields: 1,764 region-years of wheat and maize in Spain and
+  the Netherlands from CY-Bench, with 6 months of NDVI, temperature and soil moisture before
+  harvest. Held-out R² is 0.74 on unseen years and 0.69 on unseen regions (was 0.03 on
+  synthetic data). See README "Model Evaluation" for the limits.
+- V2 stores its input scaling in the checkpoint.
+- Live V2 inputs use each month's ERA5-Land temperature and surface soil moisture instead of a
+  fixed per-crop value; the demo soil moisture prior is now volumetric (m3/m3).
+- The ERA5 yield correction is no longer applied to V2; on held-out years it made results worse.
+- API responses include `crop_in_training_data`; the agent mentions it for rice and soybean.
+
+### Added
+
+- `terravision/data_cybench.py` (CY-Bench loader) and `terravision/train_real.py` (training with
+  temporal and spatial hold-out evaluation against baselines).
+
 ### Fixed
 
 - Streamlit app crashed on every prediction: it always built single-month V1 features, but

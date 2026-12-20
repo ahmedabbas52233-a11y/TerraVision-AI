@@ -25,9 +25,11 @@ estimation, a production FastAPI backend, and an LLM tool-calling agent layer on
 TerraVision AI is a research-grade **prototype**, not a validated production system. It
 demonstrates an end-to-end ML engineering pipeline:
 
-1. A small Spatio-Temporal Transformer (~25K params) trained on **synthetic** NDVI/climate/yield
-   data with a hand-specified generative formula (see [Known Issues](#-known-issues--honest-limitations)): this
-   is a proof-of-architecture, not a model validated against real-world yield ground truth.
+1. A small Spatio-Temporal Transformer (~25K params) trained on **real reported yields**: 1,764
+   region-years of wheat and maize in Spain and the Netherlands from the CY-Bench benchmark,
+   with NDVI, temperature and soil moisture for the 6 months before harvest. On years and on
+   regions it never saw it reaches R² 0.74 and 0.69 (see [Model Evaluation](#-model-evaluation)),
+   with clear limits listed there.
 2. A live satellite/climate data pipeline via Google Earth Engine (Sentinel-2, ERA5-Land),
    with a transparent, labeled fallback to demo data when GEE access is unavailable.
 3. A production-shaped FastAPI backend: rate limiting, API-key auth, async I/O, Pydantic v2
@@ -50,6 +52,7 @@ is a placeholder, a fallback, or a known gap, it's labeled as such rather than g
 - [🤖 LLM Agent Layer](#-llm-agent-layer)
 - [Carbon Sequestration Module](#-carbon-sequestration-module)
 - [NDVI Health Classification](#-ndvi-health-classification)
+- [Model Evaluation](#-model-evaluation)
 - [Known Issues / Honest Limitations](#-known-issues--honest-limitations)
 - [Security Notes](#-security-notes)
 - [Version History](#-version-history)
@@ -114,8 +117,48 @@ class TerraVisionTransformer(torch.nn.Module):
 | FFN Layer 2 (Linear) | 128 → 1 | 129 |
 | **Total Trainable Parameters** | - | **25,089** |
 
-A V2 variant (`TerraVisionTransformerV2`) extends this to a genuine 6-month time-series input
-with temporal attention, rather than a single observation.
+A V2 variant (`TerraVisionTransformerV2`) extends this to a 6-month time-series input with
+temporal attention, rather than a single observation. V2 also stores the input scaling it was
+trained with, and it is the model the API and the Streamlit app load.
+
+---
+
+## 📈 Model Evaluation
+
+The V2 model is trained on **real data** from
+[CY-Bench](https://doi.org/10.5194/essd-18-3997-2026) (Paudel, Kallenberg et al., 2026): official
+subnational yields paired with MODIS NDVI, AgERA5 temperature and GLDAS soil moisture. Each sample
+is one region and harvest year, with the 6 months before harvest as input. The public CY-Bench
+sample covers wheat and maize in Spain and the Netherlands, 2003 to 2020: 1,764 region-years.
+
+Every score is in t/ha on data the model never saw:
+
+| Test | TerraVision V2 | Per-crop average | Gradient boosting, same inputs |
+|---|---|---|---|
+| Unseen years (train to 2014, test 2017 to 2020) | **R² 0.74**, RMSE 2.15 t/ha | R² 0.41 | R² 0.75 |
+| Unseen regions (5-fold cross-validation) | **R² 0.69**, RMSE 2.19 t/ha | R² 0.35 | R² 0.74 |
+
+What these numbers do and do not show:
+
+- Most of the skill comes from telling climates apart (cool, wet Netherlands versus hot, dry
+  Spain). Within one country the model only shows real skill for Spanish maize (R² 0.54).
+- It does **not** predict good versus bad years within a region: on year-to-year changes its
+  R² is below zero.
+- A region's own historical average beats it on known regions (R² 0.85), because most yield
+  variation is local (irrigation, soil, practice). That average is not available for a new
+  location, which is how the API is used.
+- The hand-made ERA5 correction made the trained model much worse on held-out years (R² 0.74
+  to -1.0), so it is switched off for V2. `yield_delta_t_ha` is 0 for V2 predictions.
+- Only wheat and maize are in the training data. Rice and soybean still get a prediction, but
+  the response marks them with `"crop_in_training_data": false`.
+
+Full numbers are in `models/training_stats.json`. To retrain (downloads the CY-Bench sample, about
+270 MB, into `.cache/`):
+
+```bash
+python -m terravision.train_real                    # sample: Spain and the Netherlands
+python -m terravision.train_real --data path/to/cybench-data   # full CY-Bench download
+```
 
 ---
 
@@ -262,8 +305,8 @@ C_ag = ŷ × BCEF × CF ≈ ŷ × 0.47   (Mg C/ha)
 | `CF` | IPCC carbon fraction of dry matter | 0.47 |
 
 This is a standard, published conversion factor applied to the model's yield output: the
-formula itself is real and correctly cited; the yield feeding into it is currently
-synthetic-data-trained (see Known Issues).
+formula itself is real and correctly cited; the yield feeding into it comes from the model
+evaluated above, with the limits listed there.
 
 ---
 
@@ -280,12 +323,15 @@ synthetic-data-trained (see Known Issues).
 
 ## ⚠️ Known Issues / Honest Limitations
 
-- **Training data is synthetic.** `train.py` generates NDVI/temperature/moisture/yield via a
-  hand-specified Gaussian formula, not real agricultural ground truth. Any confidence/accuracy
-  figures are therefore properties of the synthetic generative process, not validated real-world
-  performance. Treat this as a proof-of-architecture, not a benchmarked yield predictor.
-- **GEE project is not currently registered for Earth Engine access** (free-tier limitation);
-  NDVI/satellite data falls back to labeled demo values (`gee_mode: "demo"`).
+- **Limited training data.** Two crops in two European countries. The model has not been tested
+  on other regions, such as South Asia; see [Model Evaluation](#-model-evaluation).
+- **Without Earth Engine, inputs are invented.** The GEE project is not registered yet, so the
+  API runs with labeled demo inputs (`gee_mode: "demo"`) and its predictions are illustrations,
+  not estimates. Earth Engine is free for noncommercial use (Community Tier).
+- **Different satellites in training and live use.** Training NDVI is regional MODIS; live NDVI
+  is Sentinel-2 around the point. Both measure the same index, at very different resolutions.
+- **The live window is the last 6 months**, while training windows end at harvest. A request
+  made mid-season sees a different part of the crop cycle than the model learned from.
 - **Agent eval flakiness**: see [LLM Agent Layer](#-llm-agent-layer) above.
 
 **Resolved:** `train.py` was previously out of sync with `core.py` (referenced a removed
@@ -316,9 +362,9 @@ degradation path (e.g. if a checkpoint file goes missing), not as the primary co
 | Parameter | Value |
 | --- | --- |
 | Framework | PyTorch 2.x |
-| Optimiser | Adam (lr = 1e-3, weight_decay = 1e-4) |
-| Loss | MSE |
-| Training data | Synthetic (see Known Issues) |
+| Optimiser | AdamW (lr = 1e-3, weight_decay = 1e-3), best of 5 seeds on validation years |
+| Loss | MSE on yield in t/ha |
+| Training data | CY-Bench sample: wheat and maize, Spain and the Netherlands, 2003 to 2020 |
 | Satellite source | Sentinel-2 SR Harmonized (GEE), demo fallback available |
 | Agent LLM | Groq: Llama 3.3 70B |
 
@@ -339,7 +385,7 @@ fix (CVE-2024-40715).
 
 ## 🤝 Contributing
 
-**Good first issues:** real dataset integration (replacing synthetic training data), CSV
+**Good first issues:** training on the full CY-Bench dataset (29 countries), CSV
 batch-processing mode, time-series NDVI charting, regex-based argument pre-validation for the
 agent layer. Please run the tests above before opening a pull request.
 
@@ -361,9 +407,10 @@ appropriate credit. Commercial enquiries: [ahmedabbas52233@gmail.com](mailto:ahm
 
 ## ⚠️ Disclaimer
 
-> **RESEARCH & EDUCATIONAL USE ONLY.** TerraVision AI is a research prototype trained on
-> synthetic data. Yield predictions and carbon estimates are **not validated against real-world
-> ground truth** and are not intended for operational agricultural decision-making, financial
+> **RESEARCH & EDUCATIONAL USE ONLY.** TerraVision AI is a research prototype trained on a small
+> real dataset (wheat and maize in Spain and the Netherlands). Yield predictions and carbon
+> estimates are **not validated for other regions or crops** and are not intended for
+> operational agricultural decision-making, financial
 > planning, insurance, or policy formulation. Software provided "AS IS" without warranty of any
 > kind.
 >

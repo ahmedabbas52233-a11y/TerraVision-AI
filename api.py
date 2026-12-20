@@ -27,6 +27,7 @@ from terravision.core import (
     CONFIDENCE_FLOOR,
     CROP_PARAMS,
     MODEL_VERSION,
+    TRAINED_CROPS,
     ConfidenceResult,
     build_report,
     compute_yield,
@@ -220,7 +221,8 @@ app = FastAPI(
     title="TerraVision AI API",
     description=(
         "Satellite-native crop yield intelligence.\n\n"
-        "**V2 model**: 6-month Sentinel-2 time-series → genuine temporal attention.\n\n"
+        "**V2 model**: 6-month NDVI, temperature and soil-moisture sequence, trained "
+        "on real wheat and maize yields (CY-Bench, Spain and the Netherlands).\n\n"
         "**Confidence**: live MC Dropout (20 passes) — not hardcoded.\n\n"
         "**Auth**: X-API-Key header on /v1/predict and /v1/crops.\n\n"
         "**Rate limit**: 30 req/min per IP."
@@ -314,6 +316,7 @@ class PredictResponse(BaseModel):
     model_name: str
     model_version: str
     model_mode: str  # "trained" | "mock"
+    crop_in_training_data: bool  # False: the model never saw a yield for this crop
     gee_mode: str  # "live" | "demo"
     inference_ms: float
     generated_utc: str
@@ -493,6 +496,7 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
         model_name=type(_MODEL).__name__ if _MODEL else "mock",
         model_version=MODEL_VERSION,
         model_mode=model_mode,
+        crop_in_training_data=model_mode == "trained" and req.crop in TRAINED_CROPS,
         gee_mode=gee_mode,
         inference_ms=round(ms, 1),
         generated_utc=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),

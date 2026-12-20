@@ -42,6 +42,13 @@ export default function ResultsPanel({ data }) {
         </span>
       </div>
 
+      {data.crop_in_training_data === false && data.model_mode === 'trained' && (
+        <div className="alert alert-warning" style={{ display: 'block', marginBottom: '.75rem' }}>
+          The model was trained on real wheat and maize yields only. {data.crop} was not in
+          its training data, so treat this yield as a rough guide.
+        </div>
+      )}
+
       {/* Primary yield + NDVI metrics */}
       <div className="metric-grid">
         <div className="metric-card">

@@ -60,3 +60,6 @@ Reports/
 # Test coverage output
 .coverage
 htmlcov/
+
+# Downloaded training data (CY-Bench)
+.cache/
