@@ -10,6 +10,7 @@ import time
 from datetime import UTC, datetime
 from typing import Literal, cast
 
+from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Security, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -39,6 +40,9 @@ from terravision.core import (
     ndvi_status,
     predict_yield,
 )
+
+# Read .env for local runs; real environment variables still take priority.
+load_dotenv()
 
 logging.basicConfig(
     level=logging.INFO,
