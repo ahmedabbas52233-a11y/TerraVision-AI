@@ -170,15 +170,36 @@ curl -s -X POST http://127.0.0.1:8000/v1/predict \
 ```json
 {
   "lat": 31.5204, "lon": 74.3587, "crop": "Wheat",
-  "ndvi": 0.4821,
-  "yield_adj_t_ha": 3.54,
-  "confidence_pct": 85.0,
-  "model_name": "TerraVisionTransformer",
-  "model_mode": "mock",
+  "ndvi": 0.5162,
+  "yield_adj_t_ha": 2.144,
+  "yield_std_t_ha": 0.225,
+  "ci_95_lower": 1.703,
+  "ci_95_upper": 2.585,
+  "confidence_pct": 89.5,
+  "model_name": "TerraVisionTransformerV2",
+  "model_mode": "trained",
   "gee_mode": "demo",
-  "inference_ms": 427.0
+  "inference_ms": 6.0
 }
 ```
+
+`ndvi` is the most recent month of the 6-month sequence. The std and the 95% interval are in
+t/ha, the same unit as `yield_adj_t_ha`: each MC Dropout sample goes through the same NDVI
+scaling and ERA5 correction as the reported yield, and the interval is centred on it.
+
+---
+
+## 🧪 Testing
+
+```bash
+pip install -r requirements.txt
+pytest                         # unit, API and agent tests with coverage
+cd frontend && npm ci && npm run lint && npm run build
+```
+
+The suite runs fully offline: Earth Engine is mocked and the agent tests use a scripted fake
+LLM client, so no GEE credentials or Groq key are needed. CI runs the same steps on every push
+and pull request, and fails below 70% coverage.
 
 ---
 
@@ -318,10 +339,9 @@ fix (CVE-2024-40715).
 
 ## 🤝 Contributing
 
-**Top priority:** fix `train.py` to match the current `core.py` architecture and retrain against
-it (see Known Issues). **Other good first issues:** real dataset integration (replacing synthetic
-training data), CSV batch-processing mode, time-series NDVI charting, regex-based argument
-pre-validation for the agent layer.
+**Good first issues:** real dataset integration (replacing synthetic training data), CSV
+batch-processing mode, time-series NDVI charting, regex-based argument pre-validation for the
+agent layer. Please run the tests above before opening a pull request.
 
 ---
 

@@ -31,20 +31,10 @@ jobs:
         run: pip install black ruff
 
       - name: black — format check
-        run: |
-          black --check --line-length 90 \
-            terravision/core.py \
-            api.py \
-            app.py \
-            tests/
+        run: black --check --line-length 90 .
 
       - name: ruff — lint check
-        run: |
-          ruff check \
-            terravision/core.py \
-            api.py \
-            app.py \
-            tests/
+        run: ruff check .
 
   # ── 2. Tests + Coverage ──────────────────────────────────────────────────────
   test:
@@ -84,7 +74,27 @@ jobs:
         with:
           fail_ci_if_error: false
 
-  # ── 3. Security ──────────────────────────────────────────────────────────────
+  # ── 3. Frontend ──────────────────────────────────────────────────────────────
+  frontend:
+    name: Frontend (lint + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build
+
+  # ── 4. Security ──────────────────────────────────────────────────────────────
   security:
     name: Security (pip-audit)
     runs-on: ubuntu-latest
@@ -97,7 +107,7 @@ jobs:
       - run: pip install pip-audit
       - run: pip-audit -r requirements.txt --skip-editable || true
 
-  # ── 4. Docker ────────────────────────────────────────────────────────────────
+  # ── 5. Docker ────────────────────────────────────────────────────────────────
   docker:
     name: Docker build validation
     runs-on: ubuntu-latest

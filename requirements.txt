@@ -28,7 +28,12 @@ httpx>=0.27.0
 python-multipart>=0.0.9    # ← for GeoJSON file uploads in /v1/predict/batch
 
 # ── Environment / utils ───────────────────────────────────────────────────────
+python-dateutil>=2.8.2       # ← month arithmetic for the V2 6-month Sentinel-2 sequence
 python-dotenv>=1.0.0         # ← loads .env for local dev (docker-compose uses it too)
+
+# ── LLM agent (agent/loop.py, agent/eval.py) ─────────────────────────────────
+groq>=0.9.0
+requests>=2.31.0
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 pytest>=8.2.0

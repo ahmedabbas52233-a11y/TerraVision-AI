@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -9,7 +10,6 @@ import time
 from datetime import UTC, datetime
 from typing import Literal, cast
 
-import torch
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Security, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -36,8 +36,8 @@ from terravision.core import (
     get_ndvi_tile_url,
     is_v2,
     load_model,
-    mc_dropout_confidence,
     ndvi_status,
+    predict_yield,
 )
 
 logging.basicConfig(
@@ -188,8 +188,10 @@ def _mock_infer(lat: float, lon: float, crop: str) -> tuple[float, float]:
     """Return a deterministic (ndvi, raw_model_output) pair without a real model."""
     import random
 
-    seed = int(abs(lat * 10_000 + lon * 10_000)) % (2**31)
-    rng = random.Random(seed)
+    # Hash the rounded inputs so (lat, lon) and (lon, lat), or points whose
+    # coordinates sum to the same value, do not share a seed.
+    key = f"{lat:.4f}|{lon:.4f}|{crop}".encode()
+    rng = random.Random(int.from_bytes(hashlib.sha256(key).digest()[:8], "big"))
     prior = CROP_PARAMS[crop]["ndvi_prior"]
     ndvi_val = float(min(1.0, max(-0.1, prior + rng.uniform(-0.08, 0.08))))
     raw = rng.uniform(0.30, 0.75)
@@ -202,7 +204,7 @@ def _mock_confidence(mean_yield: float) -> ConfidenceResult:
     return ConfidenceResult(
         confidence_pct=CONFIDENCE_FLOOR,
         std_yield=round(std, 4),
-        ci_95_lower=round(mean_yield - 1.96 * std, 4),
+        ci_95_lower=round(max(0.0, mean_yield - 1.96 * std), 4),
         ci_95_upper=round(mean_yield + 1.96 * std, 4),
         n_passes=0,
     )
@@ -426,24 +428,9 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
             conf = _mock_confidence(yadj)
             return ndvi_val, ybase, yadj, conf, "mock"
 
-        if _IS_V2:
-            tensor = torch.tensor([features], dtype=torch.float32)
-        else:
-            tensor = torch.tensor([features], dtype=torch.float32)
-
-        with torch.no_grad():
-            raw = _MODEL(tensor).item()  # type: ignore[union-attr]
-
-        if _IS_V2:
-            ndvi_val = float(cast(list[list[float]], features)[0][0])
-        else:
-            ndvi_val = float(cast(list[float], features)[0])
-
-        ybase = compute_yield(raw, ndvi_val, req.crop)
-        yadj = era5_yield_adjustment(
-            ybase, era5["temp_c"], era5["precip_mm_month"], req.crop
+        ndvi_val, ybase, yadj, conf = predict_yield(
+            _MODEL, cast(list, features), req.crop, era5, n_passes=req.mc_passes
         )
-        conf = mc_dropout_confidence(_MODEL, tensor, n_passes=req.mc_passes)  # type: ignore
         return ndvi_val, ybase, yadj, conf, "trained"
 
     ndvi, yield_base, yield_adj, conf, model_mode = await asyncio.to_thread(_infer)

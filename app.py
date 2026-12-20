@@ -4,13 +4,12 @@ import contextlib
 import json
 import math
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 
 import ee
 import folium
 import streamlit as st
-import torch
-from streamlit_folium import folium_static
+from streamlit_folium import st_folium
 
 from terravision.core import (
     CARBON_FRACTION,
@@ -18,13 +17,15 @@ from terravision.core import (
     CROP_PARAMS,
     build_report,
     compute_yield,
+    current_ndvi,
     era5_yield_adjustment,
     get_era5_features,
+    get_features,
     get_live_features,
     get_ndvi_tile_url,
     load_model,
-    mc_dropout_confidence,
     ndvi_status,
+    predict_yield,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -208,7 +209,7 @@ def _synthetic_confidence(yield_val: float) -> dict:
     return {
         "confidence_pct": CONFIDENCE_FLOOR,
         "std_yield": round(noise, 4),
-        "ci_95_lower": round(yield_val - 1.96 * noise, 4),
+        "ci_95_lower": round(max(0.0, yield_val - 1.96 * noise), 4),
         "ci_95_upper": round(yield_val + 1.96 * noise, 4),
         "n_passes": 0,
     }
@@ -380,9 +381,14 @@ with col_left:
 
         # Step 1 — Sentinel-2 features
         with progress.container(), st.spinner("🛰️ Step 1/4 — Querying Sentinel-2 NDVI …"):
-            features = get_live_features(lat, lon, crop)
+            # The shipped V2 checkpoint needs a 6-month sequence; V1 needs one vector.
+            features = (
+                get_features(model, lat, lon, crop)
+                if model is not None
+                else get_live_features(lat, lon, crop)
+            )
             st.session_state["features"] = features
-        st.success(f"✅ Step 1 done — NDVI: {features[0]:.4f}")
+        st.success(f"✅ Step 1 done — NDVI: {current_ndvi(features):.4f}")
 
         # Step 2 — ERA5 climate
         with (
@@ -414,22 +420,19 @@ with col_left:
 
         # Step 4 — Transformer inference (or synthetic fallback)
         with progress.container(), st.spinner("⚡ Step 4/4 — Running ST-Transformer …"):
-            tensor = torch.tensor([features], dtype=torch.float32)
-
             if model is not None:
-                with torch.no_grad():
-                    raw = float(model(tensor).item())
-                conf_result = mc_dropout_confidence(model, tensor, n_passes=15)
+                ndvi, yield_base, yield_adj, conf_result = predict_yield(
+                    model, features, crop, era5, n_passes=15
+                )
             else:
                 # [FIX-C] synthetic inference — no checkpoint needed
                 raw = _synthetic_forward(features, crop)
-                conf_result = _synthetic_confidence(raw)
-
-            ndvi = features[0]
-            yield_base = compute_yield(raw, ndvi, crop)
-            yield_adj = era5_yield_adjustment(
-                yield_base, era5["temp_c"], era5["precip_mm_month"], crop
-            )
+                ndvi = features[0]
+                yield_base = compute_yield(raw, ndvi, crop)
+                yield_adj = era5_yield_adjustment(
+                    yield_base, era5["temp_c"], era5["precip_mm_month"], crop
+                )
+                conf_result = _synthetic_confidence(yield_adj)
             carbon = yield_adj * CARBON_FRACTION
 
         st.success(
@@ -615,7 +618,7 @@ with col_right:
         tooltip="10 km ERA5-Land sampling buffer",
     ).add_to(sat_map)
 
-    folium_static(sat_map, width=None, height=490)
+    st_folium(sat_map, height=490, use_container_width=True, returned_objects=[])
 
 # ─────────────────────────────────────────────────────────────────────────────
 # BOTTOM INTEL PANEL
@@ -678,7 +681,7 @@ with fi5:
 st.divider()
 st.markdown(
     f'<div style="text-align:center;color:#3a5a74;font-size:.72rem;padding:.4rem 0 1.5rem">'
-    f"© {datetime.utcnow().year} TerraVision AI · "
+    f"© {datetime.now(UTC).year} TerraVision AI · "
     f'<strong style="color:#00ffaa">Ahmad Abbas Hussain</strong>'
     f"<br><br>🛰️ Sentinel-2 · 🌡️ ERA5-Land · ⚡ PyTorch · 🌿 GEE · 🚀 Streamlit"
     f"</div>",

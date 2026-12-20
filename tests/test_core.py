@@ -1,692 +1,295 @@
 """
-TerraVision AI · terravision/core.py
-Shared model definitions, GEE feature extraction, ERA5 climate intelligence,
-MC Dropout uncertainty, NDVI heatmap tile generation, yield computation,
-and reporting helpers.
-
-Imported by
-───────────
-  api.py  (FastAPI REST — root entry point)
-  app.py  (Streamlit UI — root entry point)
-
-Author  : Ahmad Abbas Hussain
-Contact : ahmedabbas52233@gmail.com
-GitHub  : https://github.com/ahmedabbas52233/TerraVision-AI
-Version : 1.0.0
+tests/test_core.py
+Unit tests for terravision/core.py: models, loading, demo features, yield
+scaling, ERA5 correction, MC Dropout confidence, NDVI status and the report.
 """
 
 from __future__ import annotations
 
-import json
-import logging
-import os
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from typing import Any, TypedDict
+import threading
 
-import numpy as np
+import pytest
 import torch
-import torch.nn as nn
 
-log = logging.getLogger(__name__)
+from terravision import core
+from terravision.core import (
+    CARBON_FRACTION,
+    CONFIDENCE_FLOOR,
+    CROP_PARAMS,
+    TerraVisionTransformer,
+    TerraVisionTransformerV2,
+    build_report,
+    compute_yield,
+    current_ndvi,
+    era5_yield_adjustment,
+    get_era5_features,
+    get_features,
+    get_live_features,
+    get_live_features_v2,
+    get_ndvi_tile_url,
+    is_v2,
+    load_model,
+    mc_dropout_confidence,
+    ndvi_status,
+    predict_yield,
+)
 
-# ─────────────────────────────────────────────────────────────────────────────
-# PATHS
-# ─────────────────────────────────────────────────────────────────────────────
-_PKG: Path = Path(__file__).parent  # …/terravision/
-_ROOT: Path = _PKG.parent  # …/TerraVision-AI/
-
-MODEL_V1_PATH: str = str(_ROOT / "models" / "terravision_v1.pth")
-MODEL_V2_PATH: str = str(_ROOT / "models" / "terravision_v2.pth")
-STATS_PATH: str = str(_ROOT / "models" / "training_stats.json")
-
-# Legacy alias kept for backward compatibility
-MODEL_PATH = MODEL_V2_PATH
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# TYPED DICTS
-# ─────────────────────────────────────────────────────────────────────────────
-class Era5Dict(TypedDict):
-    temp_c: float
-    precip_mm_month: float
-    source: str
-
-
-class ConfidenceResult(TypedDict):
-    mean_yield: float
-    std_yield: float
-    confidence_pct: float
-    ci_95_lower: float
-    ci_95_upper: float
+CROPS = list(CROP_PARAMS)
+ERA5_OPTIMAL = {"temp_c": 18.0, "precip_mm_month": 55.0, "source": "era5-land"}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# V1 MODEL  (seq_len=1 — kept for backward compatibility)
-# ─────────────────────────────────────────────────────────────────────────────
-class TerraVisionTransformer(nn.Module):
-    """
-    V1 Spatio-Temporal Transformer — single observation input.
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    """Never touch Earth Engine from unit tests."""
+    monkeypatch.setattr(core, "_gee_available", lambda: False)
 
-    Note: MHSA over seq_len=1 is a learned weighted projection.
-    Use TerraVisionTransformerV2 for genuine temporal attention.
-    Input : (batch, 3)  →  [NDVI, temperature_K, soil_moisture]
-    Output: (batch, 1)  →  raw yield score
-    """
 
-    def __init__(self, input_dim: int = 3, model_dim: int = 64) -> None:
-        super().__init__()
-        self.input_dim = input_dim
-        self.input_proj = nn.Linear(input_dim, model_dim)
-        self.attention = nn.MultiheadAttention(
-            embed_dim=model_dim, num_heads=4, batch_first=True
+@pytest.fixture(scope="module")
+def shipped_model():
+    model = load_model()
+    assert model is not None, "models/ checkpoints should load"
+    return model
+
+
+# ── Models ───────────────────────────────────────────────────────────────────
+class TestModels:
+    def test_v1_output_shape(self):
+        out = TerraVisionTransformer().eval()(torch.rand(4, 3))
+        assert out.shape == (4, 1)
+
+    def test_v2_output_shape(self):
+        out = TerraVisionTransformerV2().eval()(torch.rand(4, 6, 3))
+        assert out.shape == (4, 1)
+
+    def test_is_v2(self):
+        assert is_v2(TerraVisionTransformerV2())
+        assert not is_v2(TerraVisionTransformer())
+
+    def test_load_model_prefers_v2(self, shipped_model):
+        assert isinstance(shipped_model, TerraVisionTransformerV2)
+        assert not shipped_model.training
+
+    def test_load_model_falls_back_to_v1(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(core, "_CKPT_V2", tmp_path / "missing.pth")
+        assert isinstance(load_model(), TerraVisionTransformer)
+
+    def test_load_model_returns_none_without_checkpoints(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(core, "_CKPT_V2", tmp_path / "a.pth")
+        monkeypatch.setattr(core, "_CKPT_V1", tmp_path / "b.pth")
+        assert load_model() is None
+
+    def test_corrupt_checkpoint_is_skipped(self, monkeypatch, tmp_path):
+        bad = tmp_path / "bad.pth"
+        bad.write_bytes(b"not a checkpoint")
+        monkeypatch.setattr(core, "_CKPT_V2", bad)
+        assert isinstance(load_model(), TerraVisionTransformer)
+
+
+# ── Demo features (no Earth Engine) ──────────────────────────────────────────
+class TestDemoFeatures:
+    @pytest.mark.parametrize("crop", CROPS)
+    def test_v1_features_shape_and_bounds(self, crop):
+        ndvi, temp_k, soil = get_live_features(31.5, 74.3, crop)
+        assert 0.02 <= ndvi <= 0.88
+        assert 250 <= temp_k <= 310
+        assert 0.005 <= soil <= 0.08
+
+    def test_v2_sequence_shape(self):
+        seq = get_live_features_v2(31.5, 74.3, "Wheat")
+        assert len(seq) == 6
+        assert all(len(month) == 3 for month in seq)
+
+    def test_features_vary_by_location(self):
+        here = get_live_features(31.5, 74.3, "Wheat")
+        there = get_live_features(52.0, -1.0, "Wheat")
+        assert here != there
+
+    def test_get_features_matches_model_version(self):
+        assert len(get_features(TerraVisionTransformerV2(), 1, 2, "Rice")) == 6
+        assert len(get_features(TerraVisionTransformer(), 1, 2, "Rice")) == 3
+
+    def test_era5_demo_prior(self):
+        e = get_era5_features(31.5, 74.3)
+        assert e["source"] == "demo-prior"
+        assert 5.0 <= e["precip_mm_month"] <= 180.0
+
+    def test_equator_warmer_than_poles(self):
+        assert get_era5_features(0, 0)["temp_c"] > get_era5_features(70, 0)["temp_c"]
+
+    def test_tile_url_none_offline(self):
+        assert get_ndvi_tile_url(31.5, 74.3) is None
+
+
+class TestCurrentNdvi:
+    def test_v1_vector(self):
+        assert current_ndvi([0.42, 290.0, 0.02]) == 0.42
+
+    def test_v2_uses_most_recent_month(self):
+        seq = [[0.1, 290.0, 0.02]] * 5 + [[0.6, 290.0, 0.02]]
+        assert current_ndvi(seq) == 0.6
+
+
+# ── Yield scaling ────────────────────────────────────────────────────────────
+class TestComputeYield:
+    @pytest.mark.parametrize("crop", CROPS)
+    def test_never_negative(self, crop):
+        assert compute_yield(-3.0, 0.5, crop) >= 0.0
+
+    def test_monotonic_in_ndvi(self):
+        values = [compute_yield(0.5, n / 100, "Maize") for n in range(0, 101, 5)]
+        assert values == sorted(values)
+
+    def test_bare_soil_penalty(self):
+        assert compute_yield(0.5, 0.01, "Wheat") == pytest.approx(0.5 * 9.5 * 0.15)
+
+    def test_bands_join_without_jumps(self):
+        for edge in (0.05, 0.10, 0.20, 0.30, 0.60):
+            lo = compute_yield(0.5, edge - 1e-9, "Wheat")
+            hi = compute_yield(0.5, edge, "Wheat")
+            assert hi == pytest.approx(lo, rel=1e-6)
+
+
+class TestEra5Adjustment:
+    def test_optimal_conditions_no_change(self):
+        assert era5_yield_adjustment(4.0, 18.0, 55.0, "Wheat") == pytest.approx(4.0)
+
+    def test_heat_stress_reduces_yield(self):
+        assert era5_yield_adjustment(4.0, 40.0, 55.0, "Wheat") < 4.0
+
+    def test_drought_reduces_yield(self):
+        assert era5_yield_adjustment(4.0, 18.0, 5.0, "Wheat") < 4.0
+
+    def test_waterlogging_capped_at_20_percent(self):
+        assert era5_yield_adjustment(4.0, 18.0, 5_000.0, "Wheat") == pytest.approx(3.2)
+
+
+# ── MC Dropout ───────────────────────────────────────────────────────────────
+class TestMcDropout:
+    def test_model_left_in_eval_mode(self, shipped_model):
+        mc_dropout_confidence(shipped_model, torch.rand(1, 6, 3), n_passes=5)
+        assert not any(m.training for m in shipped_model.modules())
+
+    def test_eval_mode_restored_after_error(self):
+        class Boom(TerraVisionTransformer):
+            def forward(self, x):
+                raise RuntimeError("boom")
+
+        model = Boom().eval()
+        with pytest.raises(RuntimeError):
+            mc_dropout_confidence(model, torch.rand(1, 3), n_passes=3)
+        assert not any(m.training for m in model.modules())
+
+    def test_result_fields(self, shipped_model):
+        conf = mc_dropout_confidence(shipped_model, torch.rand(1, 6, 3), n_passes=7)
+        assert conf["n_passes"] == 7
+        assert CONFIDENCE_FLOOR <= conf["confidence_pct"] <= 99.9
+        assert conf["ci_95_lower"] <= conf["ci_95_upper"]
+
+    def test_to_yield_converts_units(self, shipped_model):
+        x = torch.rand(1, 6, 3)
+        torch.manual_seed(0)
+        small = mc_dropout_confidence(shipped_model, x, 10, to_yield=lambda r: r * 100)
+        torch.manual_seed(0)
+        large = mc_dropout_confidence(shipped_model, x, 10, to_yield=lambda r: r * 1000)
+        assert large["std_yield"] == pytest.approx(small["std_yield"] * 10, rel=1e-3)
+
+
+class TestPredictYield:
+    @pytest.mark.parametrize("crop", CROPS)
+    def test_interval_in_reported_units(self, shipped_model, crop):
+        feats = get_live_features_v2(31.5, 74.3, crop)
+        ndvi, base, adj, conf = predict_yield(
+            shipped_model, feats, crop, ERA5_OPTIMAL, n_passes=20
         )
-        self.ffn = nn.Sequential(
-            nn.Linear(model_dim, 128),
-            nn.GELU(),
-            nn.Dropout(p=0.10),
-            nn.Linear(128, 1),
-        )
-        self._init_weights()
+        assert ndvi == feats[-1][0]
+        assert base >= 0 and adj >= 0
+        # The 95% interval brackets the yield it describes, in t/ha.
+        assert conf["ci_95_lower"] <= adj <= conf["ci_95_upper"]
+        assert conf["std_yield"] < max(adj, 1e-6)
 
-    def _init_weights(self) -> None:
-        nn.init.xavier_uniform_(self.input_proj.weight)
-        nn.init.zeros_(self.input_proj.bias)
+    def test_point_estimate_is_deterministic(self, shipped_model):
+        feats = get_live_features_v2(31.5, 74.3, "Wheat")
+        runs = {
+            predict_yield(shipped_model, feats, "Wheat", ERA5_OPTIMAL, 5)[2]
+            for _ in range(5)
+        }
+        assert len(runs) == 1
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.input_proj(x).unsqueeze(1)
-        attn_out, _ = self.attention(x, x, x)
-        return self.ffn(attn_out.squeeze(1))
+    def test_concurrent_requests_do_not_disturb_each_other(self, shipped_model):
+        feats = get_live_features_v2(31.5, 74.3, "Wheat")
+        expected = predict_yield(shipped_model, feats, "Wheat", ERA5_OPTIMAL, 5)[2]
+        results: list[float] = []
 
+        def worker() -> None:
+            for _ in range(5):
+                out = predict_yield(shipped_model, feats, "Wheat", ERA5_OPTIMAL, 30)
+                results.append(out[2])
 
-# ─────────────────────────────────────────────────────────────────────────────
-# V2 MODEL  (seq_len=6 — genuine temporal attention, Gap 2 fix)
-# ─────────────────────────────────────────────────────────────────────────────
-class TerraVisionTransformerV2(nn.Module):
-    """
-    V2 Spatio-Temporal Transformer — 6-month NDVI time-series input.
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(results) == 20
+        assert all(r == pytest.approx(expected) for r in results)
 
-    Architecture fixes the seq_len=1 limitation of V1:
-      · Input is a sequence of 6 monthly Sentinel-2 observations
-      · Learnable positional embeddings encode temporal position
-      · MHSA attends across months — learns phenological patterns
-        (e.g., rising NDVI = early season vs falling = harvest-ready)
-      · Pre-norm residual blocks stabilise training
-      · Mean pooling aggregates 6 temporal states → single yield estimate
-
-    Input : (batch, 6, 3) →  6 × [NDVI, temperature_K, soil_moisture]
-    Output: (batch, 1)    →  raw yield score
-
-    Architecture
-    ─────────────
-      Input Projection     Linear(3 → 64)                192 params
-      Positional Embedding Learnable (6 × 64)            384 params
-      MHSA                 MultiheadAttention(64, 4h)  16 640 params
-      LayerNorm 1          64                             128 params
-      FFN Layer 1          Linear(64 → 128) + GELU      8 320 params
-      FFN Layer 2          Linear(128 → 64)             8 256 params
-      FFN Dropout          p = 0.10
-      LayerNorm 2          64                             128 params
-      Regression Head      Linear(64 → 1)                 65 params
-                                                  ──────────────────
-      Total                                          34 113 params
-    """
-
-    SEQ_LEN: int = 6
-
-    def __init__(self, input_dim: int = 3, model_dim: int = 64) -> None:
-        super().__init__()
-        self.input_dim = input_dim
-        self.model_dim = model_dim
-
-        self.input_proj = nn.Linear(input_dim, model_dim)
-        self.pos_embed = nn.Parameter(torch.randn(1, self.SEQ_LEN, model_dim) * 0.02)
-        self.attention = nn.MultiheadAttention(
-            embed_dim=model_dim, num_heads=4, batch_first=True
-        )
-        self.norm1 = nn.LayerNorm(model_dim)
-        self.ffn = nn.Sequential(
-            nn.Linear(model_dim, 128),
-            nn.GELU(),
-            nn.Dropout(p=0.10),
-            nn.Linear(128, model_dim),  # output keeps model_dim for residual
-        )
-        self.norm2 = nn.LayerNorm(model_dim)
-        self.head = nn.Linear(model_dim, 1)
-        self._init_weights()
-
-    def _init_weights(self) -> None:
-        nn.init.xavier_uniform_(self.input_proj.weight)
-        nn.init.zeros_(self.input_proj.bias)
-        nn.init.xavier_uniform_(self.head.weight)
-        nn.init.zeros_(self.head.bias)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, SEQ_LEN, input_dim)
-        x = self.input_proj(x) + self.pos_embed  # (B, S, D)
-        attn, _ = self.attention(x, x, x)  # (B, S, D)
-        x = self.norm1(x + attn)  # residual + norm
-        ffn_out = self.ffn(x)  # (B, S, D)
-        x = self.norm2(x + ffn_out)  # residual + norm
-        pooled = x.mean(dim=1)  # (B, D) — mean over months
-        return self.head(pooled)  # (B, 1)
+    def test_v1_model_path(self):
+        model = TerraVisionTransformer().eval()
+        feats = get_live_features(31.5, 74.3, "Rice")
+        ndvi, _, adj, conf = predict_yield(model, feats, "Rice", ERA5_OPTIMAL, 5)
+        assert ndvi == feats[0]
+        assert conf["ci_95_lower"] <= adj <= conf["ci_95_upper"]
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# CONSTANTS
-# ─────────────────────────────────────────────────────────────────────────────
-CROP_PARAMS: dict[str, dict[str, Any]] = {
-    "Wheat": {
-        "temp_K": 291.5,
-        "moisture": 0.025,
-        "base": 2.8,
-        "ndvi_scale": 2.2,
-        "offset": 3.33,
-    },
-    "Rice": {
-        "temp_K": 298.2,
-        "moisture": 0.085,
-        "base": 4.2,
-        "ndvi_scale": 3.1,
-        "offset": 3.33,
-    },
-    "Maize": {
-        "temp_K": 295.0,
-        "moisture": 0.045,
-        "base": 3.5,
-        "ndvi_scale": 5.8,
-        "offset": 3.33,
-    },
-    "Soybean": {
-        "temp_K": 296.5,
-        "moisture": 0.055,
-        "base": 2.2,
-        "ndvi_scale": 3.8,
-        "offset": 3.33,
-    },
-}
-
-ERA5_CROP_OPTIMA: dict[str, dict[str, float]] = {
-    "Wheat": {"temp_c": 18.0, "precip_mm": 55.0},
-    "Rice": {"temp_c": 27.0, "precip_mm": 150.0},
-    "Maize": {"temp_c": 24.0, "precip_mm": 85.0},
-    "Soybean": {"temp_c": 25.0, "precip_mm": 90.0},
-}
-
-NDVI_CLASSES: list[tuple[float, str, str, str]] = [
-    (
-        0.20,
-        "🔴 Critical — Low Vegetation Density",
-        "Immediate nitrogen-based soil enrichment recommended.",
-        "error",
-    ),
-    (
-        0.30,
-        "🟠 Stressed Vegetation",
-        "Targeted fertiliser application and irrigation audit advised.",
-        "warning",
-    ),
-    (
-        0.60,
-        "🔵 Normal Growth Cycle",
-        "Standard agronomic practices; schedule next monitoring in 14 days.",
-        "info",
-    ),
-    (
-        float("inf"),
-        "🟢 High Photosynthetic Activity",
-        "Maintain current nutrient regime; begin harvest-window planning.",
-        "success",
-    ),
-]
-
-CARBON_FRACTION: float = 0.47
-YIELD_MAX: float = 14.5
-MODEL_VERSION: str = "1.0.0"
-
-
-# Load MC Dropout floor from training stats if available
-def _load_confidence_floor() -> float:
-    try:
-        with open(STATS_PATH) as f:
-            stats = json.load(f)
-        ci_half = stats.get("mc_dropout", {}).get("ci_95_half_t_ha", None)
-        if ci_half is not None:
-            cv_approx = float(ci_half) / (3.5 * 1.96)  # approx mean yield
-            return float(np.clip(100.0 * (1.0 - cv_approx), 70.0, 99.0))
-    except Exception:
-        pass
-    return 88.0  # conservative floor when no stats file exists
-
-
-CONFIDENCE_FLOOR: float = _load_confidence_floor()
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# MODEL LOADING
-# ─────────────────────────────────────────────────────────────────────────────
-_v2_singleton: TerraVisionTransformerV2 | None = None
-_v1_singleton: TerraVisionTransformer | None = None
-
-
-def load_model() -> TerraVisionTransformerV2 | TerraVisionTransformer | None:
-    """
-    Load V2 checkpoint if available, fall back to V1.
-    Returns the loaded model or None if neither checkpoint exists.
-    """
-    global _v2_singleton, _v1_singleton
-
-    # Try V2 first (genuine temporal attention)
-    if _v2_singleton is not None:
-        return _v2_singleton
-    if os.path.exists(MODEL_V2_PATH):
-        try:
-            m = TerraVisionTransformerV2()
-            m.load_state_dict(
-                torch.load(MODEL_V2_PATH, map_location="cpu", weights_only=True)
-            )
-            m.eval()
-            _v2_singleton = m
-            log.info(
-                "V2 checkpoint loaded from %s (%d params)",
-                MODEL_V2_PATH,
-                sum(p.numel() for p in m.parameters()),
-            )
-            return m
-        except Exception as exc:
-            log.warning("V2 load failed: %s — trying V1", exc)
-
-    # Fall back to V1
-    if _v1_singleton is not None:
-        return _v1_singleton
-    if os.path.exists(MODEL_V1_PATH):
-        try:
-            m2 = TerraVisionTransformer()
-            m2.load_state_dict(
-                torch.load(MODEL_V1_PATH, map_location="cpu", weights_only=True)
-            )
-            m2.eval()
-            _v1_singleton = m2
-            log.info("V1 checkpoint loaded (V2 not found).")
-            return m2
-        except Exception as exc:
-            log.error("V1 load also failed: %s", exc)
-
-    log.error("No checkpoint found at %s or %s", MODEL_V2_PATH, MODEL_V1_PATH)
-    return None
-
-
-def is_v2(model: Any) -> bool:
-    """Return True if the loaded model is V2 (temporal sequence input)."""
-    return isinstance(model, TerraVisionTransformerV2)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# MC DROPOUT CONFIDENCE  (Gap 1 fix — replaces hardcoded 94.2)
-# ─────────────────────────────────────────────────────────────────────────────
-def mc_dropout_confidence(
-    model: TerraVisionTransformer | TerraVisionTransformerV2,
-    tensor: torch.Tensor,
-    n_passes: int = 20,
-) -> ConfidenceResult:
-    """
-    Estimate predictive uncertainty via Monte Carlo Dropout.
-
-    Enables dropout at inference (model.train()) to draw N samples from the
-    approximate posterior q*(y|x) ≈ P(y|x, W).
-
-    Parameters
-    ──────────
-    model    : loaded model (V1 or V2, eval mode before call)
-    tensor   : input tensor matching the model's expected shape
-    n_passes : number of stochastic forward passes (default 20, ~5 ms overhead)
-
-    Returns ConfidenceResult with
-    ─────────────────────────────
-    mean_yield    : mean prediction across passes (t/ha)
-    std_yield     : standard deviation (epistemic uncertainty, t/ha)
-    confidence_pct: 1 - normalised coefficient of variation, scaled to [50, 99]
-    ci_95_lower   : 95 % credible interval lower bound (t/ha)
-    ci_95_upper   : 95 % credible interval upper bound (t/ha)
-    """
-    model.train()  # enables dropout layers
-    preds: list[float] = []
-    with torch.no_grad():
-        for _ in range(n_passes):
-            out = model(tensor).squeeze(-1)  # (B,) or scalar
-            preds.extend(out.tolist() if out.dim() > 0 else [out.item()])
-    model.eval()  # restore eval mode
-
-    arr = np.array(preds, dtype=np.float32)
-    mean = float(arr.mean())
-    std = float(arr.std())
-
-    # Coefficient of variation → confidence
-    cv = std / (abs(mean) + 1e-6)
-    raw_conf = float(100.0 * (1.0 - min(cv * 4.0, 0.5)))
-    confidence = float(np.clip(raw_conf, CONFIDENCE_FLOOR - 15, 99.0))
-
-    ci_half = 1.96 * std
-    return ConfidenceResult(
-        mean_yield=round(mean, 4),
-        std_yield=round(std, 4),
-        confidence_pct=round(confidence, 1),
-        ci_95_lower=round(max(mean - ci_half, 0.0), 3),
-        ci_95_upper=round(min(mean + ci_half, YIELD_MAX), 3),
+# ── NDVI status ──────────────────────────────────────────────────────────────
+class TestNdviStatus:
+    @pytest.mark.parametrize(
+        ("ndvi", "alert"),
+        [
+            (0.0, "error"),
+            (0.19, "error"),
+            (0.2, "warning"),
+            (0.3, "info"),
+            (0.6, "success"),
+        ],
     )
+    def test_thresholds(self, ndvi, alert):
+        assert ndvi_status(ndvi)[2] == alert
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# GEE · SENTINEL-2 NDVI  (V1 — single observation)
-# ─────────────────────────────────────────────────────────────────────────────
-def get_live_features(lat: float, lon: float, crop: str) -> list[float]:
-    """Single-observation feature vector [NDVI, temp_K, moisture] for V1 model."""
-    import ee
-
-    p = CROP_PARAMS[crop]
-    fallback = [0.5, float(p["temp_K"]), float(p["moisture"])]
-    try:
-        point = ee.Geometry.Point([lon, lat])
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
-        ndvi_img = (
-            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-            .filterBounds(point)
-            .filterDate("2024-01-01", today)
-            .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
-            .median()
-            .normalizedDifference(["B8", "B4"])
-            .rename("NDVI")
-        )
-        stats = ndvi_img.reduceRegion(
-            reducer=ee.Reducer.mean(),
-            geometry=point.buffer(500),
-            scale=10,
-            maxPixels=int(1e8),
-        ).getInfo()
-        ndvi = float(stats.get("NDVI") or 0.5)
-        ndvi = max(-1.0, min(1.0, ndvi))
-        return [ndvi, float(p["temp_K"]), float(p["moisture"])]
-    except Exception as exc:
-        log.warning("GEE NDVI (V1) failed: %s", exc)
-        return fallback
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# GEE · SENTINEL-2 NDVI  (V2 — 6-month time series, Gap 2 fix)
-# ─────────────────────────────────────────────────────────────────────────────
-def get_live_features_v2(
-    lat: float,
-    lon: float,
-    crop: str,
-    seq_len: int = TerraVisionTransformerV2.SEQ_LEN,
-) -> list[list[float]]:
-    """
-    Build a seq_len-month NDVI time-series for V2 model input.
-
-    Queries Sentinel-2 SR for each of the last `seq_len` calendar months,
-    extracting median NDVI over a 500 m buffer.  Missing months (cloud cover,
-    no data) fall back to a simple linear interpolation from adjacent months.
-
-    Returns
-    ───────
-    List of seq_len × [ndvi, temp_K, moisture]  — shape (seq_len, 3)
-    """
-    import ee
-
-    p = CROP_PARAMS[crop]
-    temp = float(p["temp_K"])
-    mois = float(p["moisture"])
-    today = datetime.now(UTC)
-
-    ndvi_series: list[float | None] = []
-
-    for i in range(seq_len - 1, -1, -1):  # oldest → newest
-        m_end = today - timedelta(days=30 * i)
-        m_start = today - timedelta(days=30 * (i + 1))
-        try:
-            point = ee.Geometry.Point([lon, lat])
-            img = (
-                ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-                .filterBounds(point)
-                .filterDate(m_start.strftime("%Y-%m-%d"), m_end.strftime("%Y-%m-%d"))
-                .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 30))
-                .median()
-                .normalizedDifference(["B8", "B4"])
-                .rename("NDVI")
-            )
-            stats = img.reduceRegion(
-                reducer=ee.Reducer.mean(),
-                geometry=point.buffer(500),
-                scale=10,
-                maxPixels=int(1e8),
-            ).getInfo()
-            raw = stats.get("NDVI")
-            ndvi_series.append(float(raw) if raw is not None else None)
-        except Exception as exc:
-            log.warning("GEE V2 month -%d failed: %s", i, exc)
-            ndvi_series.append(None)
-
-    # Fill None values via linear interpolation
-    ndvi_filled = _interpolate_missing(ndvi_series, default=0.5)
-
-    return [[max(-1.0, min(1.0, ndvi)), temp, mois] for ndvi in ndvi_filled]
-
-
-def _interpolate_missing(
-    series: list[float | None],
-    default: float = 0.5,
-) -> list[float]:
-    """Forward/backward fill then linear interpolation for missing NDVI months."""
-    n = len(series)
-    filled: list[float] = [default] * n
-
-    # Forward fill known values
-    last_known: float | None = None
-    for i, v in enumerate(series):
-        if v is not None:
-            last_known = v
-        filled[i] = last_known if last_known is not None else default
-
-    # Backward fill remaining leading Nones
-    last_known = None
-    for i in range(n - 1, -1, -1):
-        if series[i] is not None:
-            last_known = series[i]
-        if series[i] is None and last_known is not None:
-            filled[i] = last_known
-
-    return filled
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# GEE · ERA5-LAND
-# ─────────────────────────────────────────────────────────────────────────────
-def get_era5_features(lat: float, lon: float) -> Era5Dict:
-    """30-day ERA5-Land temperature (°C) + precipitation (mm/month) via GEE."""
-    import ee
-
-    _default: Era5Dict = {"temp_c": 20.0, "precip_mm_month": 60.0, "source": "default"}
-    try:
-        point = ee.Geometry.Point([lon, lat])
-        today = datetime.now(UTC)
-        start = (today - timedelta(days=30)).strftime("%Y-%m-%d")
-        end = today.strftime("%Y-%m-%d")
-        era5_img = (
-            ee.ImageCollection("ECMWF/ERA5_LAND/DAILY_AGGR")
-            .filterBounds(point)
-            .filterDate(start, end)
-            .select(["temperature_2m", "total_precipitation_sum"])
-            .mean()
-        )
-        stats: dict[str, Any] = era5_img.reduceRegion(
-            reducer=ee.Reducer.mean(),
-            geometry=point.buffer(10_000),
-            scale=11_132,
-            maxPixels=int(1e6),
-        ).getInfo()
-        raw_t = stats.get("temperature_2m")
-        raw_p = stats.get("total_precipitation_sum")
-        temp_c = (float(raw_t) - 273.15) if raw_t is not None else 20.0
-        precip_mm_month = (float(raw_p) * 1_000.0 * 30.0) if raw_p is not None else 60.0
-        return Era5Dict(
-            temp_c=round(temp_c, 2),
-            precip_mm_month=round(precip_mm_month, 2),
-            source="era5-land",
-        )
-    except Exception as exc:
-        log.warning("GEE ERA5 failed: %s", exc)
-        return _default
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# GEE · NDVI HEATMAP TILE
-# ─────────────────────────────────────────────────────────────────────────────
-_NDVI_VIS: dict[str, Any] = {
-    "min": -0.2,
-    "max": 0.85,
-    "palette": [
-        "#8B4513",
-        "#D2691E",
-        "#F4D03F",
-        "#A9D18E",
-        "#4CAF50",
-        "#1B7A3E",
-        "#005A1F",
-    ],
-}
-
-
-def get_ndvi_tile_url(lat: float, lon: float) -> str | None:
-    """12-month Sentinel-2 NDVI composite as a GEE tile URL for Folium."""
-    import ee
-
-    try:
-        point = ee.Geometry.Point([lon, lat])
-        today = datetime.now(UTC)
-        ndvi_img = (
-            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-            .filterBounds(point)
-            .filterDate(
-                (today - timedelta(days=365)).strftime("%Y-%m-%d"),
-                today.strftime("%Y-%m-%d"),
-            )
-            .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
-            .median()
-            .normalizedDifference(["B8", "B4"])
-            .rename("NDVI")
-        )
-        return str(ndvi_img.getMapId(_NDVI_VIS)["tile_fetcher"].url_format)
-    except Exception as exc:
-        log.warning("GEE NDVI tile URL failed: %s", exc)
-        return None
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# YIELD COMPUTATION
-# ─────────────────────────────────────────────────────────────────────────────
-def compute_yield(raw_output: float, ndvi: float, crop: str) -> float:
-    """Scale raw transformer output to agronomic yield (t/ha)."""
-    p = CROP_PARAMS[crop]
-    y = (
-        abs(raw_output - float(p["offset"]))
-        + float(p["base"])
-        + (ndvi * float(p["ndvi_scale"]))
-    )
-    if ndvi < 0.1:
-        y *= 0.20
-    return float(np.clip(y, 0.0, YIELD_MAX))
-
-
-def era5_yield_adjustment(
-    base_yield: float, temp_c: float, precip_mm: float, crop: str
-) -> float:
-    """ERA5 Gaussian thermal-stress × precipitation-adequacy correction."""
-    opt = ERA5_CROP_OPTIMA[crop]
-    temp_stress: float = float(np.exp(-((temp_c - opt["temp_c"]) ** 2) / (2 * 12.0**2)))
-    precip_factor: float = float(
-        np.clip(0.50 + 0.50 * (precip_mm / opt["precip_mm"]), 0.50, 1.05)
-    )
-    return float(np.clip(base_yield * temp_stress * precip_factor, 0.0, YIELD_MAX))
-
-
-def ndvi_status(ndvi: float) -> tuple[str, str, str]:
-    """Return (label, recommended_action, alert_type) for a given NDVI value."""
-    for upper, label, action, alert_type in NDVI_CLASSES:
-        if ndvi < upper:
-            return label, action, alert_type
-    last = NDVI_CLASSES[-1]
-    return last[1], last[2], last[3]
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# REPORT GENERATOR
-# ─────────────────────────────────────────────────────────────────────────────
-def build_report(
-    lat: float,
-    lon: float,
-    crop: str,
-    ndvi: float,
-    yield_base: float,
-    yield_adjusted: float,
-    carbon: float,
-    label: str,
-    action: str,
-    era5: Era5Dict | None = None,
-    confidence: ConfidenceResult | None = None,
-) -> str:
-    ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    div = "═" * 56
-
-    era5_block = ""
-    if era5 is not None and era5.get("source") == "era5-land":
-        era5_block = (
-            f"\nERA5-LAND CLIMATE  (30-day mean)\n"
-            f"  Air Temperature  : {era5['temp_c']:.1f} °C\n"
-            f"  Monthly Precip.  : {era5['precip_mm_month']:.1f} mm\n\n"
-            f"ERA5-ADJUSTED YIELD\n"
-            f"  Base Yield       : {yield_base:.2f} t/ha\n"
-            f"  Adjusted Yield   : {yield_adjusted:.2f} t/ha\n"
-            f"  Delta            : {yield_adjusted - yield_base:+.2f} t/ha\n"
+# ── Report ───────────────────────────────────────────────────────────────────
+class TestReport:
+    @staticmethod
+    def _report(conf=None) -> str:
+        carbon = 2.8 * CARBON_FRACTION
+        return build_report(
+            31.5,
+            74.3,
+            "Wheat",
+            0.45,
+            3.0,
+            2.8,
+            carbon,
+            "label",
+            "action",
+            ERA5_OPTIMAL,
+            conf,
         )
 
-    conf_block = ""
-    if confidence is not None:
-        conf_block = (
-            f"\nUNCERTAINTY (MC Dropout, 20 passes)\n"
-            f"  Confidence       : {confidence['confidence_pct']:.1f} %\n"
-            f"  Std Deviation    : ±{confidence['std_yield']:.3f} t/ha\n"
-            f"  95 % CI          : [{confidence['ci_95_lower']:.2f}, {confidence['ci_95_upper']:.2f}] t/ha\n"
-        )
+    def test_contains_key_fields(self):
+        text = self._report()
+        for part in ("Wheat", "+31.5000", "2.800 t/ha", "UTC", "era5-land"):
+            assert part in text
 
-    return (
-        f"{div}\n"
-        f"  TerraVision AI v{MODEL_VERSION} — Crop Intelligence Report\n"
-        f"  Generated : {ts}\n"
-        f"{div}\n\n"
-        f"LOCATION\n"
-        f"  Latitude  : {lat:.6f}°\n"
-        f"  Longitude : {lon:.6f}°\n\n"
-        f"CROP ANALYSIS\n"
-        f"  Crop Type  : {crop}\n"
-        f"  NDVI Index : {ndvi:.4f}\n"
-        f"  Status     : {label}\n\n"
-        f"YIELD PREDICTION\n"
-        f"  Transformer Yield : {yield_base:.2f} t/ha\n"
-        f"  ERA5-Adj. Yield   : {yield_adjusted:.2f} t/ha\n"
-        f"  Carbon Est.       : {carbon:.2f} Mg C/ha  (IPCC 2006, CF=0.47)\n"
-        f"{era5_block}{conf_block}\n"
-        f"PRECISION INSIGHT\n"
-        f"  {action}\n\n"
-        f"MODEL METADATA\n"
-        f"  Architecture  : TerraVisionTransformerV2 (6-month temporal sequence)\n"
-        f"  Parameters    : 34,113\n"
-        f"  Satellite     : Sentinel-2 SR Harmonized (10 m, 500 m buffer)\n"
-        f"  Climate       : ERA5-Land Daily Aggregates (11 km, 10 km buffer)\n"
-        f"  Cloud Filter  : < 20 % (monthly) / < 30 % (sequence)\n\n"
-        f"CONTACT\n"
-        f"  Ahmad Abbas Hussain · ahmedabbas52233@gmail.com\n"
-        f"  github.com/ahmedabbas52233/TerraVision-AI\n\n"
-        f"DISCLAIMER\n"
-        f"  Research prototype. Not for operational decision-making.\n"
-        f"{div}\n"
-    )
+    def test_without_model_says_so(self):
+        assert "fixed estimate, no model" in self._report()
+
+    def test_with_mc_dropout(self):
+        conf = {
+            "confidence_pct": 91.0,
+            "std_yield": 0.1,
+            "ci_95_lower": 2.6,
+            "ci_95_upper": 3.0,
+            "n_passes": 20,
+        }
+        assert "MC Dropout · 20 passes" in self._report(conf)

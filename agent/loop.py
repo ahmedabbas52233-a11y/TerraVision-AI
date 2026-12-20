@@ -18,7 +18,21 @@ load_dotenv()
 
 from agent.tools import CROP_TYPES, TOOL_FUNCTIONS, TOOL_SCHEMAS  # noqa: E402
 
-client = Groq(api_key=os.environ["GROQ_API_KEY"])
+_client: Groq | None = None
+
+
+def _get_client() -> Groq:
+    """Create the Groq client on first use, so importing this module needs no key."""
+    global _client
+    if _client is None:
+        key = os.getenv("GROQ_API_KEY")
+        if not key:
+            raise RuntimeError(
+                "GROQ_API_KEY is not set. Add it to .env (free key at console.groq.com)."
+            )
+        _client = Groq(api_key=key)
+    return _client
+
 
 SYSTEM_PROMPT = f"""You are the TerraVision AI Assistant, an expert on crop yield forecasting
 using satellite (NDVI) and climate (ERA5) data.
@@ -63,12 +77,29 @@ Rules:
 MODEL_NAME = "llama-3.3-70b-versatile"
 
 _YIELD_KEYWORDS = (
-    "yield", "crop", "ndvi", "harvest", "field", "wheat", "rice", "maize", "soybean",
+    "yield",
+    "crop",
+    "ndvi",
+    "harvest",
+    "field",
+    "wheat",
+    "rice",
+    "maize",
+    "soybean",
 )
 
 _DEFINITIONAL_PATTERNS = (
-    "what is", "what are", "how is", "how are", "how does", "how do",
-    "explain", "define", "definition of", "what does", "meaning of",
+    "what is",
+    "what are",
+    "how is",
+    "how are",
+    "how does",
+    "how do",
+    "explain",
+    "define",
+    "definition of",
+    "what does",
+    "meaning of",
 )
 
 
@@ -84,9 +115,13 @@ def _validate_predict_args(args: dict[str, Any]) -> str | None:
     lat, lon, crop = args.get("lat"), args.get("lon"), args.get("crop")
     if lat is None or lon is None or crop is None:
         return "Missing required argument(s): lat, lon, and crop are all required."
-    if not (-90 <= float(lat) <= 90):
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return f"lat and lon must be numbers, got lat={lat!r}, lon={lon!r}."
+    if not (-90 <= lat <= 90):
         return f"Invalid latitude {lat!r} — must be between -90 and 90."
-    if not (-180 <= float(lon) <= 180):
+    if not (-180 <= lon <= 180):
         return f"Invalid longitude {lon!r} — must be between -180 and 180."
     if crop not in CROP_TYPES:
         return f"Invalid crop {crop!r} — must be one of {CROP_TYPES}."
@@ -99,6 +134,11 @@ def _validate_geocode_args(args: dict[str, Any]) -> str | None:
         return "Missing required argument: place_name."
     return None
 
+
+_TOOL_PARAMS: dict[str, set[str]] = {
+    t["function"]["name"]: set(t["function"]["parameters"]["properties"])
+    for t in TOOL_SCHEMAS
+}
 
 _VALIDATORS = {
     "predict_crop_yield": _validate_predict_args,
@@ -128,7 +168,7 @@ def run_agent(
 
     for hop in range(max_tool_hops):
         try:
-            response = client.chat.completions.create(
+            response = _get_client().chat.completions.create(
                 model=MODEL_NAME,
                 messages=messages,  # type: ignore[arg-type]
                 tools=TOOL_SCHEMAS,  # type: ignore[arg-type]
@@ -148,9 +188,7 @@ def run_agent(
                     ),
                 }
             )
-            trace.append(
-                {"tool": "unknown", "args": {}, "result": {"error": err_detail}}
-            )
+            trace.append({"tool": "unknown", "args": {}, "result": {"error": err_detail}})
             continue
         except groq.APIError as e:
             return {
@@ -207,9 +245,13 @@ def run_agent(
                     result = {"error": validation_error}
                 else:
                     fn = TOOL_FUNCTIONS.get(fn_name)
-                    result = (
-                        {"error": f"Unknown tool: {fn_name}"} if fn is None else fn(**args)
-                    )
+                    if fn is None:
+                        result = {"error": f"Unknown tool: {fn_name}"}
+                    else:
+                        # Drop any argument the tool does not declare, so an extra
+                        # field invented by the model cannot crash the call.
+                        allowed = _TOOL_PARAMS.get(fn_name, set())
+                        result = fn(**{k: v for k, v in args.items() if k in allowed})
 
             if isinstance(result, dict) and "error" in result:
                 last_failed_call = args_key

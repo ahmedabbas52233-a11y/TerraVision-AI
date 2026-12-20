@@ -7,4 +7,10 @@ __pycache__/
 Screenshots/
 *.md
 docker-compose.yml
+frontend/node_modules/
+frontend/dist/
+htmlcov/
+.coverage
+coverage.xml
+.pytest_cache/
 Dockerfile

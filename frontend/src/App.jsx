@@ -73,7 +73,7 @@ export default function App() {
         <span className="nav-brand">🛰️ TERRAVISION AI</span>
         <div className="nav-links">
           <a className="nav-link" href="/v1/docs" target="_blank" rel="noopener noreferrer">API Docs</a>
-          <a className="nav-link" href="https://github.com/ahmedabbas52233/TerraVision-AI"
+          <a className="nav-link" href="https://github.com/ahmedabbas52233-a11y/TerraVision-AI"
              target="_blank" rel="noopener noreferrer">GitHub</a>
           <a className="nav-link" href="https://terravision-ai.streamlit.app"
              target="_blank" rel="noopener noreferrer">Streamlit</a>
@@ -122,7 +122,7 @@ export default function App() {
       <footer className="app-footer">
         © 2026 TerraVision AI ·{' '}
         <a href="mailto:ahmedabbas52233@gmail.com">Ahmad Abbas Hussain</a> ·{' '}
-        <a href="https://github.com/ahmedabbas52233/TerraVision-AI"
+        <a href="https://github.com/ahmedabbas52233-a11y/TerraVision-AI"
            target="_blank" rel="noopener noreferrer">GitHub</a>
       </footer>
     </>

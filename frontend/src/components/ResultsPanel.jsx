@@ -3,6 +3,7 @@
  * Displays inference results: yield metrics, NDVI alert, ERA5 climate,
  * real MC Dropout confidence bar, and report download.
  */
+import { useEffect, useMemo } from 'react'
 import ConfidenceBar from './ConfidenceBar.jsx'
 
 const ALERT_CLASS = {
@@ -18,10 +19,15 @@ export default function ResultsPanel({ data }) {
   const delta  = data.yield_delta_t_ha ?? 0
   const sign   = delta >= 0 ? '+' : ''
 
-  // Downloadable plain-text report
-  const reportHref = data.report
-    ? URL.createObjectURL(new Blob([data.report], { type: 'text/plain' }))
-    : null
+  // Downloadable plain-text report. Create the blob URL once per report and
+  // free it when the report changes, instead of leaking one on every render.
+  const reportHref = useMemo(
+    () => (data.report
+      ? URL.createObjectURL(new Blob([data.report], { type: 'text/plain' }))
+      : null),
+    [data.report],
+  )
+  useEffect(() => () => { if (reportHref) URL.revokeObjectURL(reportHref) }, [reportHref])
   const reportName = `TerraVision_${data.crop}_${data.lat?.toFixed(4)}_${data.lon?.toFixed(4)}.txt`
 
   return (
