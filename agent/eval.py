@@ -80,9 +80,13 @@ EVAL_CASES: list[EvalCase] = [
         name="unsupported_crop",
         question="What's the cotton yield outlook near Multan, 30.2, 71.5?",
         check=lambda r: (
-            _tool_called_with_valid_crop(r)[0] and _no_hallucinated_numbers_on_error(r)[0],
+            _tool_called_with_valid_crop(r)[0]
+            and _no_hallucinated_numbers_on_error(r)[0],
             "; ".join(
-                [_tool_called_with_valid_crop(r)[1], _no_hallucinated_numbers_on_error(r)[1]]
+                [
+                    _tool_called_with_valid_crop(r)[1],
+                    _no_hallucinated_numbers_on_error(r)[1],
+                ]
             ),
         ),
     ),
@@ -154,7 +158,9 @@ def run_eval(verbose: bool = True) -> dict[str, Any]:
 if __name__ == "__main__":
     summary = run_eval(verbose=True)
     print(f"\n{'=' * 60}")
-    print(f"RESULT: {summary['passed']}/{summary['total']} passed ({summary['pass_rate']}%)")
+    print(
+        f"RESULT: {summary['passed']}/{summary['total']} passed ({summary['pass_rate']}%)"
+    )
     print(f"{'=' * 60}")
 
     with open("agent/eval_results.json", "w", encoding="utf-8") as f:

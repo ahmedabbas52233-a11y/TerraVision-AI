@@ -16,7 +16,7 @@ Every improvement — however small — helps the global agricultural-AI communi
 ## Development Setup
 
 ```bash
-git clone https://github.com/ahmedabbas52233/TerraVision-AI.git
+git clone https://github.com/ahmedabbas52233-a11y/TerraVision-AI.git
 cd TerraVision-AI
 python -m venv .venv
 source .venv/bin/activate       # Windows: .venv\Scripts\activate

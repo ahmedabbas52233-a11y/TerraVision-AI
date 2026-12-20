@@ -22,6 +22,9 @@ from __future__ import annotations
 
 import math
 import pathlib
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TypedDict
 
 import numpy as np
@@ -76,6 +79,11 @@ CROP_PARAMS: dict[str, dict] = {
 _ROOT = pathlib.Path(__file__).parent.parent
 _CKPT_V2 = _ROOT / "models" / "terravision_v2.pth"
 _CKPT_V1 = _ROOT / "models" / "terravision_v1.pth"
+
+# One loaded model is shared by every request thread. MC Dropout has to switch
+# dropout layers on and off, so all forward passes go through this lock to stop
+# one request's sampling from leaking into another request's point estimate.
+_INFER_LOCK = threading.Lock()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # TYPE ALIASES
@@ -374,7 +382,11 @@ def get_live_features_v2(lat: float, lon: float, crop: str) -> list[list[float]]
                     .getInfo()
                 )
 
-                ndvi = float(np.clip(ndvi_val or 0.0, 0.0, 1.0))
+                # A fully clouded month returns None. Use the location prior
+                # instead of 0.0, which the model would read as bare soil.
+                if ndvi_val is None:
+                    ndvi_val = _demo_ndvi(lat, lon, crop)
+                ndvi = float(np.clip(ndvi_val, 0.0, 1.0))
                 temp_k = float(CROP_PARAMS[crop]["temp_K"])
                 moisture = float(CROP_PARAMS[crop]["moisture"])
                 seq.append([ndvi, temp_k, moisture])
@@ -568,41 +580,108 @@ def era5_yield_adjustment(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _set_dropout(model: nn.Module, active: bool) -> None:
+    """Switch only the Dropout layers, leaving the rest of the model in eval mode."""
+    for m in model.modules():
+        if isinstance(m, nn.Dropout):
+            m.train(active)
+
+
 def mc_dropout_confidence(
     model: nn.Module,
     tensor: torch.Tensor,
     n_passes: int = 15,
+    to_yield: Callable[[float], float] | None = None,
+    point_estimate: float | None = None,
 ) -> ConfidenceResult:
     """
-    Estimate prediction confidence via Monte Carlo Dropout.
-    Enables dropout layers during forward passes, collects yield distribution,
-    and returns confidence, std, and 95% CI.
-    """
-    # Enable dropout for stochastic passes
-    model.train()
-    yields: list[float] = []
-    with torch.no_grad():
-        for _ in range(n_passes):
-            out = model(tensor)
-            yields.append(float(out.item()))
-    model.eval()
+    Estimate prediction uncertainty via Monte Carlo Dropout.
 
-    arr = np.array(yields, dtype=np.float64)
-    mean_y = float(arr.mean())
+    Each stochastic pass gives a raw model output. ``to_yield`` converts a raw
+    output into the reported unit (t/ha, after NDVI scaling and the ERA5
+    correction), so the std and the 95% CI are in the same unit as the yield
+    shown to the user. Without it the numbers stay in raw model units.
+
+    The interval is centred on ``point_estimate`` (the deterministic yield)
+    when given, so it always contains the reported yield.
+    """
+    convert = to_yield or (lambda r: r)
+    samples: list[float] = []
+    with _INFER_LOCK:
+        try:
+            model.eval()
+            _set_dropout(model, True)
+            with torch.no_grad():
+                for _ in range(n_passes):
+                    samples.append(convert(float(model(tensor).item())))
+        finally:
+            model.eval()
+
+    arr = np.array(samples, dtype=np.float64)
+    centre = float(arr.mean()) if point_estimate is None else float(point_estimate)
     std_y = float(arr.std())
 
-    # Coefficient of variation → confidence (lower std = higher confidence)
-    cv = std_y / (abs(mean_y) + 1e-6)
+    # Coefficient of variation → confidence (lower spread = higher confidence)
+    cv = std_y / (abs(centre) + 1e-6)
     raw_conf = max(0.0, 1.0 - cv) * 100.0
     conf = float(np.clip(raw_conf, CONFIDENCE_FLOOR, 99.9))
 
     return ConfidenceResult(
         confidence_pct=round(conf, 1),
         std_yield=round(std_y, 4),
-        ci_95_lower=round(mean_y - 1.96 * std_y, 4),
-        ci_95_upper=round(mean_y + 1.96 * std_y, 4),
+        ci_95_lower=round(max(0.0, centre - 1.96 * std_y), 4),
+        ci_95_upper=round(centre + 1.96 * std_y, 4),
         n_passes=n_passes,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# END-TO-END INFERENCE  (shared by api.py and app.py)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def get_features(model: nn.Module, lat: float, lon: float, crop: str) -> list:
+    """Fetch features in the shape the loaded model expects (V1 vector or V2 sequence)."""
+    if is_v2(model):
+        return get_live_features_v2(lat, lon, crop)
+    return get_live_features(lat, lon, crop)
+
+
+def current_ndvi(features: list) -> float:
+    """NDVI of the most recent observation, for a V1 vector or a V2 monthly sequence."""
+    if features and isinstance(features[0], (list, tuple)):
+        return float(features[-1][0])  # V2: oldest month first, so the last is newest
+    return float(features[0])
+
+
+def predict_yield(
+    model: nn.Module,
+    features: list,
+    crop: str,
+    era5: dict,
+    n_passes: int = 20,
+) -> tuple[float, float, float, ConfidenceResult]:
+    """
+    Run the model on prepared features.
+    Returns (ndvi, base_yield_t_ha, era5_adjusted_yield_t_ha, confidence).
+    """
+    ndvi = current_ndvi(features)
+    tensor = torch.tensor([features], dtype=torch.float32)
+
+    def to_yield(raw: float) -> float:
+        base = compute_yield(raw, ndvi, crop)
+        return era5_yield_adjustment(base, era5["temp_c"], era5["precip_mm_month"], crop)
+
+    with _INFER_LOCK, torch.no_grad():
+        model.eval()
+        raw = float(model(tensor).item())
+
+    yield_base = compute_yield(raw, ndvi, crop)
+    yield_adj = to_yield(raw)
+    conf = mc_dropout_confidence(
+        model, tensor, n_passes=n_passes, to_yield=to_yield, point_estimate=yield_adj
+    )
+    return ndvi, yield_base, yield_adj, conf
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -664,12 +743,14 @@ def build_report(
     """
     Generate a structured plain-text intelligence report for download.
     """
-    from datetime import datetime
-
-    ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     sep = "─" * 72
     conf_pct = conf["confidence_pct"] if conf else CONFIDENCE_FLOOR
     yield_std = conf["std_yield"] if conf else 0.0
+    n_passes = conf["n_passes"] if conf else 0
+    conf_method = (
+        f"MC Dropout · {n_passes} passes" if n_passes else "fixed estimate, no model"
+    )
 
     lines = [
         "╔══════════════════════════════════════════════════════════════════════════╗",
@@ -703,7 +784,7 @@ def build_report(
         f"  Base Yield     : {yield_base:.3f} t/ha  (transformer output)",
         f"  ERA5-Adj Yield : {yield_adj:.3f} t/ha  (biophysical correction)",
         f"  Yield Delta    : {yield_adj - yield_base:+.3f} t/ha",
-        f"  Confidence     : {conf_pct:.1f} %  (MC Dropout · {conf['n_passes'] if conf else 15} passes)",
+        f"  Confidence     : {conf_pct:.1f} %  ({conf_method})",
         f"  Yield Std Dev  : ± {yield_std:.4f} t/ha",
         "",
         sep,

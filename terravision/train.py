@@ -108,7 +108,10 @@ def generate_v1_dataset(
         ).clip(0.1, None)
 
         raw = np.array(
-            [_raw_target_from_yield(y, n, crop) for y, n in zip(base_yield, ndvi, strict=True)],
+            [
+                _raw_target_from_yield(y, n, crop)
+                for y, n in zip(base_yield, ndvi, strict=True)
+            ],
             dtype=np.float32,
         )
 
@@ -153,8 +156,7 @@ def generate_v2_dataset(
         X_crop = np.stack(sequences, axis=0).astype(np.float32)
 
         base_yield = (
-            cfg["ndvi_scale"] * np.clip(peak_ndvi, 0, 1) * 0.6
-            + rng.normal(0, 0.15, n)
+            cfg["ndvi_scale"] * np.clip(peak_ndvi, 0, 1) * 0.6 + rng.normal(0, 0.15, n)
         ).clip(0.1, None)
 
         raw_crop = np.array(
@@ -230,7 +232,11 @@ def train_model(
 
     log.info(
         "Training %s for up to %d epochs | train=%d val=%d test=%d",
-        label, epochs, n_train, n_val, n_test,
+        label,
+        epochs,
+        n_train,
+        n_val,
+        n_test,
     )
 
     for ep in range(1, epochs + 1):
@@ -257,7 +263,10 @@ def train_model(
         if ep % 25 == 0 or ep == 1:
             log.info(
                 "  Epoch %3d  train=%.4f  val=%.4f  lr=%.2e",
-                ep, t_mse, v_mse, opt.param_groups[0]["lr"],
+                ep,
+                t_mse,
+                v_mse,
+                opt.param_groups[0]["lr"],
             )
 
         if v_mse < best_val - 1e-5:
@@ -270,14 +279,18 @@ def train_model(
             if pat_cnt >= patience:
                 log.info(
                     "  Early stop at epoch %d (best val=%.4f at ep %d)",
-                    ep, best_val, best_ep,
+                    ep,
+                    best_val,
+                    best_ep,
                 )
                 break
 
     elapsed = time.time() - t0
     log.info(
         "Training done in %.1f s — best val_MSE=%.4f at epoch %d",
-        elapsed, best_val, best_ep,
+        elapsed,
+        best_val,
+        best_ep,
     )
 
     model.load_state_dict(torch.load(ckpt_path, weights_only=True))
@@ -290,7 +303,10 @@ def train_model(
     metrics = compute_metrics(np.concatenate(trues), np.concatenate(preds))
     log.info(
         "Test (raw output) → MSE=%.4f  RMSE=%.4f  MAE=%.4f  R²=%.4f",
-        metrics["mse"], metrics["rmse"], metrics["mae"], metrics["r2"],
+        metrics["mse"],
+        metrics["rmse"],
+        metrics["mae"],
+        metrics["r2"],
     )
 
     X_test = torch.stack([X[i] for i in test_ds.indices])
@@ -379,12 +395,16 @@ def eval_only(model_version: str = "v2") -> None:
     metrics = compute_metrics(y.numpy().ravel(), pred)
     log.info(
         "Eval (raw output) → MSE=%.4f RMSE=%.4f MAE=%.4f R²=%.4f",
-        metrics["mse"], metrics["rmse"], metrics["mae"], metrics["r2"],
+        metrics["mse"],
+        metrics["rmse"],
+        metrics["mae"],
+        metrics["r2"],
     )
     conf = mc_dropout_confidence(m, X[:64], n_passes=30)
     log.info(
         "MC Dropout → std=±%.3f  confidence=%.1f %%",
-        conf["std_yield"], conf["confidence_pct"],
+        conf["std_yield"],
+        conf["confidence_pct"],
     )
 
 

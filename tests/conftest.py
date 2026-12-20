@@ -104,6 +104,19 @@ def client(api_client):
     yield api_client
 
 
+@pytest.fixture(autouse=True)
+def _no_rate_limit():
+    """
+    Turn the 30/minute limiter off for ordinary tests so the suite does not
+    trip it; TestRateLimitAndCors switches it back on to test it directly.
+    """
+    import api
+
+    api.limiter.enabled = False
+    yield
+    api.limiter.enabled = False
+
+
 @pytest.fixture
 def mock_inference():
     """

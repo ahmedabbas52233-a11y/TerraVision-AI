@@ -5,6 +5,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- Streamlit app crashed on every prediction: it always built single-month V1 features, but
+  `load_model()` loads the shipped V2 checkpoint, which needs a 6-month sequence. Both apps now
+  share `get_features()` and `predict_yield()` from `core.py`.
+- Confidence interval and std were in the model's raw output units while the yield was in t/ha,
+  so the "95% CI" did not contain the reported yield. Each MC Dropout sample is now converted to
+  t/ha, and the interval is centred on the reported yield.
+- MC Dropout switched the shared model into train mode while other request threads could be
+  using it. Inference now runs under a lock, only Dropout layers are toggled, and eval mode is
+  restored even if a pass fails.
+- The API reported the oldest month's NDVI; it now reports the most recent month.
+- A fully clouded month in the live V2 sequence became NDVI 0.0 (read as bare soil); it now uses
+  the location prior.
+- Mock-mode seed collided for swapped or equal-sum coordinates and ignored the crop.
+- Frontend build failed on Vite 8 (`manualChunks` object form); ESLint had no config file.
+- `docker-compose` healthcheck called `/health` (404), so the Streamlit service never started.
+- Agent: importing `agent.loop` crashed without `GROQ_API_KEY`; non-numeric coordinates and
+  extra tool arguments from the LLM could crash a turn. `groq` and `requests` were missing
+  from `requirements.txt`.
+- Coverage config excluded every line (`"..."` is a regex), so the coverage gate measured
+  nothing. Real coverage is now about 79%.
+- Wrong GitHub links in the frontend, landing page, `CITATION.cff` and `CONTRIBUTING.md`.
+
+### Added
+
+- Real unit tests for `core.py` (`tests/test_core.py` was a copy of an old `core.py` with no
+  tests in it), offline agent tests, and API tests for rate limiting, CORS, interval ordering
+  and NDVI month selection. 128 tests in total.
+- CI lints the whole repo and builds and lints the frontend.
+
 ## [1.0.0] — 2026-06-01
 
 ### Initial Public Release

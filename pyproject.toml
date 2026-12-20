@@ -55,6 +55,10 @@ dev = [
   "ruff>=0.4.0",
   "pip-audit>=2.7.0",
 ]
+agent = [
+  "groq>=0.9.0",
+  "requests>=2.31.0",
+]
 
 [project.urls]
 Homepage   = "https://github.com/ahmedabbas52233-a11y/TerraVision-AI"
@@ -90,6 +94,7 @@ known-first-party = ["terravision"]
 # ─────────────────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 asyncio_mode   = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths      = ["tests"]
 python_files   = ["test_*.py"]
 python_classes = ["Test*"]
@@ -111,7 +116,7 @@ markers = [
 
 # ─────────────────────────────────────────────────────────────────────────────
 [tool.coverage.run]
-source   = ["terravision", "api", "."]
+source   = ["terravision", "api"]
 omit     = ["tests/*", "*/migrations/*", ".venv/*",
             "terravision/train.py", "train.py"]
 
@@ -120,5 +125,5 @@ exclude_lines = [
   "pragma: no cover",
   "if __name__ == .__main__.:",
   "raise NotImplementedError",
-  "...",
+  '^\s*\.\.\.$',  # a bare `...` line (stub bodies), not every line
 ]

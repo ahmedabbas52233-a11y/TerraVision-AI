@@ -16,14 +16,5 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: true,
-    rollupOptions: {
-      output: {
-        manualChunks: { vendor: ['react', 'react-dom'], leaflet: ['leaflet'] },
-      },
-    },
-  },
-  define: {
-    // Inject API base URL at build time via env var; defaults to same origin
-    __API_BASE__: JSON.stringify(process.env.VITE_API_URL || ''),
   },
 })

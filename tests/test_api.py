@@ -316,7 +316,21 @@ class TestPredictSuccess:
         assert isinstance(body["yield_std_t_ha"], float)
         assert isinstance(body["ci_95_lower"], float)
         assert isinstance(body["ci_95_upper"], float)
-        # CI ordering check removed: random-weight mock model can produce inverted bounds
+
+    def test_ci_brackets_reported_yield(self, client, mock_inference):
+        body = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
+        # The fixture uses a random-weight model, so only the ordering is checked
+        # here; test_core checks the spread of the shipped checkpoint.
+        assert body["ci_95_lower"] <= body["yield_adj_t_ha"] <= body["ci_95_upper"]
+
+    def test_ndvi_is_most_recent_month(self, client, mock_inference):
+        seq = [[0.2, 290.0, 0.02]] * 5 + [[0.65, 290.0, 0.02]]
+        with patch("api.get_live_features_v2", return_value=seq):
+            body = client.post(
+                "/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK
+            ).json()
+        assert body["ndvi"] == pytest.approx(0.65)
+        assert body["ndvi_status"]["alert_type"] == "success"
 
     def test_model_name_in_response(self, client, mock_inference):
         body = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
@@ -336,9 +350,6 @@ class TestPredictSuccess:
         e5 = body["era5"]
         assert {"temp_c", "precip_mm_month", "source"}.issubset(e5.keys())
 
-    @pytest.mark.skip(
-        reason="Random-weight mock model may produce negative yields — not a code bug"
-    )
     def test_predict_yield_values_positive(self, client, mock_inference):
         body = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
         assert body["yield_base_t_ha"] >= 0.0
@@ -404,6 +415,55 @@ class TestPredictErrors:
         assert "yield_adj_t_ha" in body
         assert "confidence_pct" in body
         assert body["model_mode"] == "mock"
+
+    def test_mock_mode_is_deterministic_per_field(self, client):
+        with patch("api._MODEL_READY", False):
+            a = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
+            b = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
+        assert a["yield_adj_t_ha"] == b["yield_adj_t_ha"]
+
+    def test_mock_seed_differs_for_swapped_coordinates(self):
+        import api
+
+        assert api._mock_infer(30.0, 70.0, "Wheat") != api._mock_infer(
+            70.0, 30.0, "Wheat"
+        )
+        assert api._mock_infer(30.0, 70.0, "Wheat") != api._mock_infer(30.0, 70.0, "Rice")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# RATE LIMITING AND CORS
+# ─────────────────────────────────────────────────────────────────────────────
+class TestRateLimitAndCors:
+
+    def test_rate_limit_returns_429(self, client, mock_inference):
+        import api
+
+        api.limiter.reset()
+        api.limiter.enabled = True
+        try:
+            payload = {**VALID_PAYLOAD, "mc_passes": 5}
+            codes = [
+                client.post("/v1/predict", json=payload, headers=HEADERS_OK).status_code
+                for _ in range(31)
+            ]
+        finally:
+            api.limiter.enabled = False
+            api.limiter.reset()
+        assert codes[:30] == [200] * 30
+        assert codes[30] == 429
+
+    def test_cors_preflight_allows_api_key_header(self, client):
+        r = client.options(
+            "/v1/predict",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "X-API-Key",
+            },
+        )
+        assert r.status_code == 200
+        assert "access-control-allow-origin" in r.headers
 
 
 # ─────────────────────────────────────────────────────────────────────────────
