@@ -1,29 +1,96 @@
 {
-  "generated_utc": "2026-07-19T09:44:27.090811+00:00",
+  "generated_utc": "2026-12-20T23:30:46.850112+00:00",
   "model_version": "TerraVisionTransformerV2",
-  "n_train": 1680,
-  "n_val": 360,
-  "n_test": 360,
-  "best_epoch": 13,
-  "best_val_mse": 0.006301,
-  "test_metrics_raw_output": {
-    "mse": 0.0059,
-    "rmse": 0.0766,
-    "mae": 0.0621,
-    "r2": 0.0273
+  "training_data": {
+    "source": "CY-Bench (Paudel, Kallenberg et al. 2026, doi:10.5194/essd-18-3997-2026)",
+    "subset": [
+      "Maize ES",
+      "Maize NL",
+      "Wheat ES",
+      "Wheat NL"
+    ],
+    "samples": 1764,
+    "years": [
+      2003,
+      2020
+    ],
+    "inputs": "6 months to harvest: NDVI (MOD09CMG), mean temperature K (AgERA5), surface soil moisture m3/m3 (GLDAS)",
+    "target": "reported subnational yield, t/ha"
   },
-  "mc_dropout": {
+  "evaluation_temporal": {
+    "split": "train <=2014, validation 2015-2016, test 2017-2020",
+    "terravision_v2": {
+      "r2": 0.736,
+      "rmse_t_ha": 2.15,
+      "mae_t_ha": 1.614,
+      "n": 423,
+      "r2_wheat": 0.697,
+      "r2_maize": 0.43
+    },
+    "terravision_v2_with_era5_adjustment": {
+      "r2": -1.009,
+      "rmse_t_ha": 5.931,
+      "mae_t_ha": 4.438,
+      "n": 423,
+      "r2_wheat": 0.59,
+      "r2_maize": -4.342
+    },
+    "baseline_crop_mean": {
+      "r2": 0.41,
+      "rmse_t_ha": 3.214,
+      "mae_t_ha": 2.742,
+      "n": 423,
+      "r2_wheat": -0.0,
+      "r2_maize": -0.103
+    },
+    "baseline_region_mean_known_regions": {
+      "r2": 0.848,
+      "rmse_t_ha": 1.633,
+      "mae_t_ha": 1.196,
+      "n": 423,
+      "r2_wheat": 0.87,
+      "r2_maize": 0.647
+    },
+    "baseline_gradient_boosting_same_inputs": {
+      "r2": 0.75,
+      "rmse_t_ha": 2.092,
+      "mae_t_ha": 1.535,
+      "n": 423,
+      "r2_wheat": 0.743,
+      "r2_maize": 0.444
+    },
+    "year_to_year_anomaly_r2": -1.42
+  },
+  "evaluation_spatial": {
+    "split": "5-fold cross-validation over regions (unseen regions)",
+    "terravision_v2": {
+      "r2": 0.692,
+      "rmse_t_ha": 2.185,
+      "mae_t_ha": 1.6,
+      "n": 1764,
+      "r2_wheat": 0.741,
+      "r2_maize": 0.4
+    },
+    "baseline_crop_mean": {
+      "r2": 0.354,
+      "rmse_t_ha": 3.165,
+      "mae_t_ha": 2.597,
+      "n": 1764,
+      "r2_wheat": -0.026,
+      "r2_maize": -0.033
+    },
+    "baseline_gradient_boosting_same_inputs": {
+      "r2": 0.738,
+      "rmse_t_ha": 2.015,
+      "mae_t_ha": 1.434,
+      "n": 1764,
+      "r2_wheat": 0.813,
+      "r2_maize": 0.474
+    }
+  },
+  "mc_dropout_example": {
     "n_passes": 30,
-    "std_yield": 0.0409,
-    "confidence_pct": 86.3,
-    "ci_95_lower": 0.2187,
-    "ci_95_upper": 0.3789
+    "confidence_pct": 86.6
   },
-  "hyperparameters": {
-    "lr": 0.001,
-    "batch": 128,
-    "patience": 20,
-    "seed": 42
-  },
-  "note": "Trained on synthetic data (see README Known Issues). Metrics are on the model's RAW output, before compute_yield()'s NDVI-based scaling to t/ha \u2014 not a real-world yield accuracy figure."
+  "note": "Metrics are in t/ha on data the model never saw. Region means beat the model on known regions, because most yield variation is local (irrigation, soil, practice); they cannot be used for new locations. Trained only on wheat and maize in Spain and the Netherlands."
 }

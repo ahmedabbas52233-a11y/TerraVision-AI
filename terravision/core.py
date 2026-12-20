@@ -39,6 +39,10 @@ MODEL_VERSION: str = "3.0.0"
 CARBON_FRACTION: float = 0.47  # IPCC 2006 Vol.4 AFOLU carbon fraction
 CONFIDENCE_FLOOR: float = 85.0  # minimum reported confidence (%)
 
+# Crops present in the V2 model's real training data (CY-Bench). Other crops
+# still get a prediction, but the model has never seen a yield for them.
+TRAINED_CROPS: tuple[str, ...] = ("Wheat", "Maize")
+
 # Crop bio-physical parameters used for yield scaling and demo priors
 CROP_PARAMS: dict[str, dict] = {
     "Wheat": {
@@ -151,6 +155,10 @@ class TerraVisionTransformerV2(nn.Module):
     def __init__(self, input_dim: int = 3, model_dim: int = 64, seq_len: int = 6) -> None:
         super().__init__()
         self.seq_len = seq_len
+        # Per-feature input scaling fitted on the training set and saved in the
+        # checkpoint. Defaults (0, 1) leave inputs unchanged.
+        self.register_buffer("feat_mean", torch.zeros(input_dim))
+        self.register_buffer("feat_std", torch.ones(input_dim))
         self.input_proj = nn.Linear(input_dim, model_dim)
         self.attention = nn.MultiheadAttention(model_dim, num_heads=4, batch_first=True)
         self.ffn = nn.Sequential(
@@ -170,6 +178,7 @@ class TerraVisionTransformerV2(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (batch, seq_len, 3)
+        x = (x - self.feat_mean) / self.feat_std
         x = self.input_proj(x)  # (B, S, 64)
         x, _ = self.attention(x, x, x)  # (B, S, 64)
         x = x.mean(dim=1)  # temporal pooling → (B, 64)
@@ -269,6 +278,17 @@ def _demo_soil(lat: float, lon: float) -> float:
     return float(np.clip(base + tropical + lon_var, 0.005, 0.080))
 
 
+def _demo_soil_vwc(lat: float, lon: float) -> float:
+    """
+    Volumetric surface soil moisture prior (m3/m3) for the V2 model, which is
+    trained on GLDAS surface moisture (typically 0.10-0.40). Tropical wetter.
+    """
+    base = 0.22
+    tropical = 0.08 * math.cos(math.radians(lat * 2.0))
+    lon_var = 0.02 * math.sin(math.radians(lon))
+    return float(np.clip(base + tropical + lon_var, 0.05, 0.45))
+
+
 def _demo_era5(lat: float, lon: float) -> dict:
     """
     ERA5-Land fallback with realistic geographic variation (FIX-2).
@@ -346,9 +366,9 @@ def get_live_features(lat: float, lon: float, crop: str) -> list[float]:
 
 def get_live_features_v2(lat: float, lon: float, crop: str) -> list[list[float]]:
     """
-    V2 — return a 6-month sequence [[NDVI, temp_K, soil] × 6].
-    Tries live monthly Sentinel-2 composites via GEE; falls back to
-    location-aware synthetic sequence.
+    V2 — return a 6-month sequence [[NDVI, temp_K, soil_m3_m3] × 6], oldest first.
+    Live: monthly Sentinel-2 NDVI plus ERA5-Land monthly temperature and surface
+    soil moisture via GEE. Falls back to a location-aware synthetic sequence.
     """
     if _gee_available():
         try:
@@ -387,9 +407,29 @@ def get_live_features_v2(lat: float, lon: float, crop: str) -> list[list[float]]
                 if ndvi_val is None:
                     ndvi_val = _demo_ndvi(lat, lon, crop)
                 ndvi = float(np.clip(ndvi_val, 0.0, 1.0))
-                temp_k = float(CROP_PARAMS[crop]["temp_K"])
-                moisture = float(CROP_PARAMS[crop]["moisture"])
-                seq.append([ndvi, temp_k, moisture])
+
+                # The model is trained on each month's measured temperature and
+                # surface soil moisture, so read them from ERA5-Land for the
+                # same month instead of using fixed per-crop values.
+                climate = (
+                    ee.ImageCollection("ECMWF/ERA5_LAND/MONTHLY_AGGR")
+                    .filterDate(str(mn_start), str(mn_end))
+                    .select(["temperature_2m", "volumetric_soil_water_layer_1"])
+                    .mean()
+                    .reduceRegion(
+                        reducer=ee.Reducer.mean(),
+                        geometry=point.buffer(10_000),
+                        scale=11_132,
+                        maxPixels=1e6,
+                    )
+                    .getInfo()
+                    or {}
+                )
+                temp_k = climate.get("temperature_2m") or _demo_temp_k(lat)
+                moisture = climate.get("volumetric_soil_water_layer_1")
+                if moisture is None:
+                    moisture = _demo_soil_vwc(lat, lon)
+                seq.append([ndvi, float(temp_k), float(moisture)])
 
             if len(seq) == 6:
                 return seq
@@ -401,14 +441,14 @@ def get_live_features_v2(lat: float, lon: float, crop: str) -> list[list[float]]
     # ── Demo fallback — 6-month synthetic sequence ───────────────────────────
     base_ndvi = _demo_ndvi(lat, lon, crop)
     base_tk = _demo_temp_k(lat)
-    base_soil = _demo_soil(lat, lon)
+    base_soil = _demo_soil_vwc(lat, lon)
     seq = []
     for month_offset in range(6):
         # Add realistic month-to-month variation
         phase = math.sin(math.radians(month_offset * 60))
         ndvi = float(np.clip(base_ndvi + 0.04 * phase, 0.02, 0.88))
         temp_k = float(base_tk + 2.0 * phase)
-        soil = float(np.clip(base_soil + 0.003 * phase, 0.005, 0.080))
+        soil = float(np.clip(base_soil + 0.02 * phase, 0.05, 0.45))
         seq.append([ndvi, temp_k, soil])
     return seq
 
@@ -629,7 +669,10 @@ def mc_dropout_confidence(
     return ConfidenceResult(
         confidence_pct=round(conf, 1),
         std_yield=round(std_y, 4),
-        ci_95_lower=round(max(0.0, centre - 1.96 * std_y), 4),
+        # A yield cannot be negative; raw model units (no to_yield) can be.
+        ci_95_lower=round(
+            max(0.0, centre - 1.96 * std_y) if to_yield else centre - 1.96 * std_y, 4
+        ),
         ci_95_upper=round(centre + 1.96 * std_y, 4),
         n_passes=n_passes,
     )
@@ -667,9 +710,16 @@ def predict_yield(
     """
     ndvi = current_ndvi(features)
     tensor = torch.tensor([features], dtype=torch.float32)
+    # The V2 model is trained on real yields and already sees monthly temperature
+    # and soil moisture. On held-out years the extra hand-made ERA5 correction
+    # made it far less accurate (R2 0.74 -> -1.0, see models/training_stats.json),
+    # so it is only applied to the legacy synthetic V1 model.
+    apply_era5 = not is_v2(model)
 
     def to_yield(raw: float) -> float:
         base = compute_yield(raw, ndvi, crop)
+        if not apply_era5:
+            return base
         return era5_yield_adjustment(base, era5["temp_c"], era5["precip_mm_month"], crop)
 
     with _INFER_LOCK, torch.no_grad():

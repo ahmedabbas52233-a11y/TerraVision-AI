@@ -147,6 +147,14 @@ def predict_crop_yield(
                 "Model checkpoint not loaded — yield prediction is a mock "
                 "placeholder, not real inference."
             )
+        if (
+            data.get("model_mode") == "trained"
+            and data.get("crop_in_training_data") is False
+        ):
+            notes.append(
+                f"The model was trained on real wheat and maize yields only; "
+                f"{crop} was not in its training data, so treat this as a rough guide."
+            )
         if notes:
             data["_note"] = " ".join(notes)
 

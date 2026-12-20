@@ -118,7 +118,7 @@ markers = [
 [tool.coverage.run]
 source   = ["terravision", "api"]
 omit     = ["tests/*", "*/migrations/*", ".venv/*",
-            "terravision/train.py", "train.py"]
+            "terravision/train.py", "terravision/train_real.py", "train.py"]
 
 [tool.coverage.report]
 exclude_lines = [
