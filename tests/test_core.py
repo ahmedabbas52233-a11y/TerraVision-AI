@@ -92,7 +92,7 @@ class TestDemoFeatures:
         ndvi, temp_k, soil = get_live_features(31.5, 74.3, crop)
         assert 0.02 <= ndvi <= 0.88
         assert 250 <= temp_k <= 310
-        assert 0.005 <= soil <= 0.08
+        assert 0.05 <= soil <= 0.45  # volumetric m3/m3, as in training
 
     def test_v2_sequence_shape(self):
         seq = get_live_features_v2(31.5, 74.3, "Wheat")
@@ -182,7 +182,7 @@ class TestMcDropout:
     def test_result_fields(self, shipped_model):
         conf = mc_dropout_confidence(shipped_model, torch.rand(1, 6, 3), n_passes=7)
         assert conf["n_passes"] == 7
-        assert CONFIDENCE_FLOOR <= conf["confidence_pct"] <= 99.9
+        assert 0.0 <= conf["confidence_pct"] <= 99.9
         assert conf["ci_95_lower"] <= conf["ci_95_upper"]
 
     def test_to_yield_converts_units(self, shipped_model):
@@ -240,19 +240,57 @@ class TestPredictYield:
         _, base, adj, _ = predict_yield(shipped_model, feats, "Wheat", hot_dry, 5)
         assert adj == pytest.approx(base)
 
-    def test_v1_still_applies_era5_correction(self):
+    def test_v1_also_skips_era5_correction(self):
         model = TerraVisionTransformer().eval()
         feats = get_live_features(31.5, 74.3, "Wheat")
         hot_dry = {"temp_c": 40.0, "precip_mm_month": 1.0, "source": "era5-land"}
         _, base, adj, _ = predict_yield(model, feats, "Wheat", hot_dry, 5)
-        assert adj < base
+        assert adj == pytest.approx(base)
+
+    def test_confidence_is_not_floored(self):
+        # A wildly uncertain model must be able to report low confidence.
+        class Noisy(TerraVisionTransformer):
+            def forward(self, x):
+                return torch.randn(x.shape[0], 1) * 10
+
+        model = Noisy().eval()
+        torch.manual_seed(0)
+        conf = mc_dropout_confidence(
+            model, torch.rand(1, 3), 30, to_yield=lambda r: abs(r), point_estimate=1.0
+        )
+        assert conf["confidence_pct"] < CONFIDENCE_FLOOR
 
     def test_shipped_model_has_fitted_input_scaling(self, shipped_model):
         assert not torch.allclose(shipped_model.feat_std, torch.ones(3))
 
+    def test_shipped_v1_is_trained_on_real_data(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(core, "_CKPT_V2", tmp_path / "missing.pth")
+        v1 = load_model()
+        assert isinstance(v1, TerraVisionTransformer)
+        assert not torch.allclose(v1.feat_std, torch.ones(3))
+
     def test_v2_demo_soil_moisture_is_volumetric(self):
         seq = get_live_features_v2(31.5, 74.3, "Wheat")
         assert all(0.05 <= month[2] <= 0.45 for month in seq)
+
+    def test_shipped_interval_is_calibrated(self, shipped_model):
+        rel = float(shipped_model.ci_rel_halfwidth)
+        assert 0.2 < rel < 1.5  # fitted on held-out years, see training_stats.json
+        feats = get_live_features_v2(31.5, 74.3, "Wheat")
+        _, _, adj, conf = predict_yield(shipped_model, feats, "Wheat", ERA5_OPTIMAL, 20)
+        assert conf["ci_95_upper"] - adj >= rel * adj - 1e-3
+        expected = 100 * (1 - (conf["ci_95_upper"] - adj) / adj)
+        assert conf["confidence_pct"] == pytest.approx(max(0.0, expected), abs=0.2)
+
+    def test_uncalibrated_model_uses_mc_spread_only(self):
+        model = TerraVisionTransformer().eval()
+        torch.manual_seed(0)
+        conf = mc_dropout_confidence(
+            model, torch.rand(1, 3), 30, to_yield=lambda r: abs(r) + 5, point_estimate=5.0
+        )
+        assert conf["ci_95_upper"] - 5.0 == pytest.approx(
+            1.96 * conf["std_yield"], abs=1e-3
+        )
 
     def test_v1_model_path(self):
         model = TerraVisionTransformer().eval()

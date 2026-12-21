@@ -22,6 +22,7 @@ from slowapi.util import get_remote_address
 from starlette.requests import Request
 from starlette.types import ExceptionHandler
 
+from terravision import opendata
 from terravision.core import (
     CARBON_FRACTION,
     CONFIDENCE_FLOOR,
@@ -32,9 +33,8 @@ from terravision.core import (
     build_report,
     compute_yield,
     era5_yield_adjustment,
+    fetch_sequence,
     get_era5_features,
-    get_live_features,
-    get_live_features_v2,
     get_ndvi_tile_url,
     is_v2,
     load_model,
@@ -203,6 +203,18 @@ def _mock_infer(lat: float, lon: float, crop: str) -> tuple[float, float]:
     return ndvi_val, raw
 
 
+def _data_mode(sources: dict | None) -> str:
+    """Summarise where the inputs came from: Earth Engine, open data or demo values."""
+    if not sources:
+        return "demo"
+    used = f"{sources['ndvi']} {sources['climate']}"
+    if "earth-engine" in used:
+        return "live"
+    if "open-meteo" in used or "planetary-computer" in used:
+        return "open-data"
+    return "demo"
+
+
 def _mock_confidence(mean_yield: float) -> ConfidenceResult:
     """Fixed-shape confidence result for mock mode — clearly not MC Dropout."""
     std = abs(mean_yield) * 0.10
@@ -223,6 +235,9 @@ app = FastAPI(
         "Satellite-native crop yield intelligence.\n\n"
         "**V2 model**: 6-month NDVI, temperature and soil-moisture sequence, trained "
         "on real wheat and maize yields (CY-Bench, Spain and the Netherlands).\n\n"
+        "**Inputs**: Earth Engine when configured, otherwise Open-Meteo (ERA5-Land) and "
+        "Sentinel-2 from the Microsoft Planetary Computer, otherwise labelled demo "
+        "values. `input_sources` says which.\n\n"
         "**Confidence**: live MC Dropout (20 passes) — not hardcoded.\n\n"
         "**Auth**: X-API-Key header on /v1/predict and /v1/crops.\n\n"
         "**Rate limit**: 30 req/min per IP."
@@ -268,6 +283,15 @@ class PredictRequest(BaseModel):
     mc_passes: int = Field(
         20, ge=5, le=100, description="MC Dropout passes for confidence (5-100)"
     )
+    harvest_month: int | None = Field(
+        None,
+        ge=1,
+        le=12,
+        description=(
+            "Harvest month (1-12) of this crop here. The model reads the 6 months "
+            "ending in it. Default: a typical month for the crop and hemisphere."
+        ),
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -282,6 +306,16 @@ class Era5Response(BaseModel):
     temp_c: float
     precip_mm_month: float
     source: str
+
+
+class InputSources(BaseModel):
+    ndvi: str  # "earth-engine" | "planetary-computer" | "demo" | "mixed: ..."
+    climate: str  # "earth-engine" | "open-meteo" | "demo" | "mixed: ..."
+
+
+class SeasonWindow(BaseModel):
+    start: str  # YYYY-MM
+    end: str  # YYYY-MM, the harvest month
 
 
 class NdviStatus(BaseModel):
@@ -317,7 +351,9 @@ class PredictResponse(BaseModel):
     model_version: str
     model_mode: str  # "trained" | "mock"
     crop_in_training_data: bool  # False: the model never saw a yield for this crop
-    gee_mode: str  # "live" | "demo"
+    gee_mode: str  # "live" (Earth Engine) | "open-data" | "demo"
+    input_sources: InputSources | None = None  # None in mock mode
+    season_window: SeasonWindow
     inference_ms: float
     generated_utc: str
     report: str | None = None
@@ -407,13 +443,12 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
         _MODEL_READY,
     )
 
-    # ── Parallel GEE calls (skipped entirely in mock mode) ────────────────────
-    if _MODEL_READY and _IS_V2:
-        feat_coro = asyncio.to_thread(get_live_features_v2, req.lat, req.lon, req.crop)
-    elif _MODEL_READY:
-        feat_coro = asyncio.to_thread(get_live_features, req.lat, req.lon, req.crop)
-    else:
-        feat_coro = _noop_str()
+    # ── Parallel data calls (features skipped entirely in mock mode) ──────────
+    feat_coro = (
+        asyncio.to_thread(fetch_sequence, req.lat, req.lon, req.crop, req.harvest_month)
+        if _MODEL_READY
+        else _noop_str()
+    )
 
     era5_coro = asyncio.to_thread(get_era5_features, req.lat, req.lon)
     tile_coro = (
@@ -422,7 +457,9 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
         else _noop_str()
     )
 
-    features, era5, ndvi_tile_url = await asyncio.gather(feat_coro, era5_coro, tile_coro)
+    fetched, era5, ndvi_tile_url = await asyncio.gather(feat_coro, era5_coro, tile_coro)
+    sequence, sources = fetched if fetched else (None, None)
+    features = (sequence if _IS_V2 else sequence[-1]) if sequence else None
 
     # ── Inference — real model, or deterministic mock fallback ────────────────
     def _infer() -> tuple[float, float, float, ConfidenceResult, str]:
@@ -445,7 +482,14 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
     carbon = yield_adj * CARBON_FRACTION
     lbl, act, alrt = ndvi_status(ndvi)
     ms = (time.perf_counter() - t0) * 1_000
-    gee_mode = "live" if _GEE_READY else "demo"
+    gee_mode = _data_mode(sources)
+    window = (
+        sources["window"]
+        if sources
+        else opendata.window_label(
+            opendata.season_window(req.lat, req.crop, req.harvest_month)
+        )
+    )
 
     log.info(
         "Done — NDVI=%.4f yield=%.2f conf=%.1f%% mode=%s in %.0f ms",
@@ -498,6 +542,12 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
         model_mode=model_mode,
         crop_in_training_data=model_mode == "trained" and req.crop in TRAINED_CROPS,
         gee_mode=gee_mode,
+        input_sources=(
+            InputSources(ndvi=sources["ndvi"], climate=sources["climate"])
+            if sources
+            else None
+        ),
+        season_window=SeasonWindow(**window),
         inference_ms=round(ms, 1),
         generated_utc=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
         report=report_txt,

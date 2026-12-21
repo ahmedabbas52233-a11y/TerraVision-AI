@@ -1,6 +1,6 @@
 {
-  "generated_utc": "2026-12-20T23:30:46.850112+00:00",
-  "model_version": "TerraVisionTransformerV2",
+  "generated_utc": "2026-12-21T10:18:10.261963+00:00",
+  "model_version": "TerraVisionTransformerV2 (V1 is the harvest-month-only fallback)",
   "training_data": {
     "source": "CY-Bench (Paudel, Kallenberg et al. 2026, doi:10.5194/essd-18-3997-2026)",
     "subset": [
@@ -26,6 +26,14 @@
       "n": 423,
       "r2_wheat": 0.697,
       "r2_maize": 0.43
+    },
+    "terravision_v1_harvest_month_only": {
+      "r2": 0.691,
+      "rmse_t_ha": 2.325,
+      "mae_t_ha": 1.776,
+      "n": 423,
+      "r2_wheat": 0.586,
+      "r2_maize": 0.365
     },
     "terravision_v2_with_era5_adjustment": {
       "r2": -1.009,
@@ -59,7 +67,24 @@
       "r2_wheat": 0.743,
       "r2_maize": 0.444
     },
-    "year_to_year_anomaly_r2": -1.42
+    "year_to_year_anomaly_r2": -1.42,
+    "interval_calibration": {
+      "method": "split conformal on validation years, relative to predicted yield",
+      "v2_relative_half_width": 0.584,
+      "v1_relative_half_width": 0.655
+    },
+    "interval_check_v2": {
+      "n": 120,
+      "median_confidence_pct": 41.6,
+      "median_interval_width_t_ha": 8.05,
+      "share_of_true_yields_inside_95pct_interval": 0.867
+    },
+    "interval_check_v1": {
+      "n": 120,
+      "median_confidence_pct": 34.5,
+      "median_interval_width_t_ha": 10.78,
+      "share_of_true_yields_inside_95pct_interval": 0.917
+    }
   },
   "evaluation_spatial": {
     "split": "5-fold cross-validation over regions (unseen regions)",
@@ -70,6 +95,14 @@
       "n": 1764,
       "r2_wheat": 0.741,
       "r2_maize": 0.4
+    },
+    "terravision_v1_harvest_month_only": {
+      "r2": 0.559,
+      "rmse_t_ha": 2.615,
+      "mae_t_ha": 1.977,
+      "n": 1764,
+      "r2_wheat": 0.643,
+      "r2_maize": 0.134
     },
     "baseline_crop_mean": {
       "r2": 0.354,
@@ -87,10 +120,6 @@
       "r2_wheat": 0.813,
       "r2_maize": 0.474
     }
-  },
-  "mc_dropout_example": {
-    "n_passes": 30,
-    "confidence_pct": 86.6
   },
   "note": "Metrics are in t/ha on data the model never saw. Region means beat the model on known regions, because most yield variation is local (irrigation, soil, practice); they cannot be used for new locations. Trained only on wheat and maize in Spain and the Netherlands."
 }

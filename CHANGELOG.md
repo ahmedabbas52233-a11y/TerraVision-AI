@@ -7,6 +7,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Real inputs without Earth Engine (`terravision/opendata.py`): monthly Sentinel-2 NDVI from the
+  Microsoft Planetary Computer and ERA5-Land temperature, soil moisture and rain from Open-Meteo,
+  both keyless. Failed services are skipped for 10 minutes. `python -m terravision.opendata`
+  checks both from your machine.
+- API responses include `input_sources` and `season_window`; `gee_mode` can be `open-data`.
+- Requests accept `harvest_month`; the agent can pass it.
+- Conformal calibration of the 95% interval, stored in each checkpoint.
+
+### Changed
+
+- The live 6-month window now ends in the crop's harvest month, as in training, instead of
+  "the last 6 months".
+- Confidence is no longer floored at 85%. It is 100 × (1 − interval half-width / yield) and is
+  typically around 40% for V2: the calibrated interval holds the true yield 87% of the time on
+  unseen years, against 26% for raw MC Dropout.
+- V1 is retrained on the real data (harvest month only, R² 0.69 on unseen years).
+- The ERA5 correction is no longer applied to either trained model.
+- `python-dateutil` replaced by `pystac-client`, `planetary-computer` and `rasterio`.
+
+## [1.1.0] - 2026-12-21
+
+Real-data model and review fixes (pull requests #18 and #19).
+
 ### Changed
 
 - The V2 model is retrained on real yields: 1,764 region-years of wheat and maize in Spain and

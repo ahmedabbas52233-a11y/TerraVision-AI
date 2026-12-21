@@ -1,7 +1,7 @@
 /**
  * ConfidenceBar.jsx
- * Visualises real MC Dropout confidence with a progress bar and 95 % CI.
- * Replaces the old hardcoded 94.2 % displayed as plain text.
+ * Confidence and 95 % interval. The interval comes from MC Dropout, widened by
+ * conformal calibration on held-out years so it reflects the model's real errors.
  */
 export default function ConfidenceBar({ confidencePct, stdYield, ciLower, ciUpper }) {
   const pct = Math.min(100, Math.max(0, confidencePct))
@@ -9,7 +9,7 @@ export default function ConfidenceBar({ confidencePct, stdYield, ciLower, ciUppe
   return (
     <div className="conf-bar-wrap">
       <div className="conf-bar-label">
-        <span>Confidence (MC Dropout)</span>
+        <span>Confidence (calibrated)</span>
         <span style={{ color: 'var(--accent)', fontFamily: "'Orbitron', monospace" }}>
           {pct.toFixed(1)} %
         </span>

@@ -34,12 +34,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Inject test API key before importing the app
 os.environ.setdefault("TERRAVISION_API_KEY", "test-key-abc123")
 os.environ.setdefault("TERRAVISION_ENV", "development")
+# Tests never call Open-Meteo or the Planetary Computer; opendata tests mock them.
+os.environ["TERRAVISION_OPEN_DATA"] = "0"
 
 # Patch GEE init and model load before app import so tests run without credentials
 import unittest.mock as mock
 
 _MOCK_FEATURES = [0.55, 291.5, 0.025]
 _MOCK_FEATURES_V2 = [[0.55, 291.5, 0.025]] * 6  # V2 format (6×3)
+_MOCK_SOURCES = {
+    "ndvi": "earth-engine",
+    "climate": "earth-engine",
+    "window": {"start": "2026-01", "end": "2026-06"},
+}
 _MOCK_ERA5 = {"temp_c": 20.5, "precip_mm_month": 62.3, "source": "era5-land"}
 _MOCK_TILE_URL = "https://earthengine.googleapis.com/v1alpha/projects/earthengine-legacy/maps/mock-id/tiles/{z}/{x}/{y}"
 
@@ -84,7 +91,7 @@ def mock_inference():
         patch("api._MODEL_READY", True),
         patch("api._GEE_READY", True),
         patch("api._IS_V2", True),
-        patch("api.get_live_features_v2", return_value=_MOCK_FEATURES_V2),
+        patch("api.fetch_sequence", return_value=(_MOCK_FEATURES_V2, _MOCK_SOURCES)),
         patch("api.get_era5_features", return_value=_MOCK_ERA5),
         patch("api.get_ndvi_tile_url", return_value=_MOCK_TILE_URL),
     ):
@@ -307,9 +314,11 @@ class TestPredictSuccess:
 
     def test_confidence_is_real_not_hardcoded(self, client, mock_inference):
         body = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
-        # Confidence must be a float in [50, 99] — real MC Dropout, not the old magic 94.2
+        # Computed from the interval, not the old magic 94.2 or the 85% floor. The
+        # fixture's random-weight model is very uncertain, so its value is low.
         assert isinstance(body["confidence_pct"], float)
-        assert 50.0 <= body["confidence_pct"] <= 99.0
+        assert 0.0 <= body["confidence_pct"] <= 99.9
+        assert body["confidence_pct"] not in (94.2, 85.0)
 
     def test_mc_dropout_fields_present(self, client, mock_inference):
         body = client.post("/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK).json()
@@ -325,7 +334,7 @@ class TestPredictSuccess:
 
     def test_ndvi_is_most_recent_month(self, client, mock_inference):
         seq = [[0.2, 290.0, 0.02]] * 5 + [[0.65, 290.0, 0.02]]
-        with patch("api.get_live_features_v2", return_value=seq):
+        with patch("api.fetch_sequence", return_value=(seq, _MOCK_SOURCES)):
             body = client.post(
                 "/v1/predict", json=VALID_PAYLOAD, headers=HEADERS_OK
             ).json()

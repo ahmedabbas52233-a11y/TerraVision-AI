@@ -125,6 +125,14 @@ def _validate_predict_args(args: dict[str, Any]) -> str | None:
         return f"Invalid longitude {lon!r} — must be between -180 and 180."
     if crop not in CROP_TYPES:
         return f"Invalid crop {crop!r} — must be one of {CROP_TYPES}."
+    month = args.get("harvest_month")
+    if month is not None:
+        try:
+            ok = float(month).is_integer() and 1 <= int(month) <= 12
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            return f"Invalid harvest_month {month!r}: use a whole month number 1-12."
     return None
 
 

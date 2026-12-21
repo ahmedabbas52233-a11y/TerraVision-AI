@@ -30,10 +30,12 @@ demonstrates an end-to-end ML engineering pipeline:
    with NDVI, temperature and soil moisture for the 6 months before harvest. On years and on
    regions it never saw it reaches R² 0.74 and 0.69 (see [Model Evaluation](#-model-evaluation)),
    with clear limits listed there.
-2. A live satellite/climate data pipeline via Google Earth Engine (Sentinel-2, ERA5-Land),
-   with a transparent, labeled fallback to demo data when GEE access is unavailable.
+2. A live satellite/climate data pipeline: Google Earth Engine when configured, otherwise free
+   keyless open data (Sentinel-2 from the Microsoft Planetary Computer, ERA5-Land from
+   Open-Meteo), with a labeled fallback to demo values. Each response says which source fed
+   each input.
 3. A production-shaped FastAPI backend: rate limiting, API-key auth, async I/O, Pydantic v2
-   schemas, auto-generated OpenAPI docs, real MC Dropout uncertainty quantification.
+   schemas, auto-generated OpenAPI docs, MC Dropout uncertainty with conformal calibration.
 4. **New:** an LLM tool-calling agent (Groq / Llama 3.3 70B) that lets you ask natural-language
    questions about a field, which calls the real pipeline as a tool and reasons over the actual
    returned numbers, with guardrails against fabrication and an automated eval suite.
@@ -84,8 +86,8 @@ is a placeholder, a fallback, or a known gap, it's labeled as such rather than g
 ```
 
 Both the real inference path and the GEE data path have **transparent fallback modes** 
-`model_mode: "trained" | "mock"` and `gee_mode: "live" | "demo"` are returned on every API
-response, so nothing is silently faked.
+`model_mode: "trained" | "mock"`, `gee_mode: "live" | "open-data" | "demo"` and
+`input_sources` are returned on every API response, so nothing is silently faked.
 
 ---
 
@@ -133,10 +135,12 @@ sample covers wheat and maize in Spain and the Netherlands, 2003 to 2020: 1,764 
 
 Every score is in t/ha on data the model never saw:
 
-| Test | TerraVision V2 | Per-crop average | Gradient boosting, same inputs |
-|---|---|---|---|
-| Unseen years (train to 2014, test 2017 to 2020) | **R² 0.74**, RMSE 2.15 t/ha | R² 0.41 | R² 0.75 |
-| Unseen regions (5-fold cross-validation) | **R² 0.69**, RMSE 2.19 t/ha | R² 0.35 | R² 0.74 |
+| Test | TerraVision V2 | V1 (harvest month only) | Per-crop average | Gradient boosting, same inputs |
+|---|---|---|---|---|
+| Unseen years (train to 2014, test 2017 to 2020) | **R² 0.74**, RMSE 2.15 t/ha | R² 0.69 | R² 0.41 | R² 0.75 |
+| Unseen regions (5-fold cross-validation) | **R² 0.69**, RMSE 2.19 t/ha | R² 0.56 | R² 0.35 | R² 0.74 |
+
+V1 is the fallback model, used only if the V2 checkpoint is missing.
 
 What these numbers do and do not show:
 
@@ -148,7 +152,12 @@ What these numbers do and do not show:
   variation is local (irrigation, soil, practice). That average is not available for a new
   location, which is how the API is used.
 - The hand-made ERA5 correction made the trained model much worse on held-out years (R² 0.74
-  to -1.0), so it is switched off for V2. `yield_delta_t_ha` is 0 for V2 predictions.
+  to -1.0), so it is not applied to either model. `yield_delta_t_ha` is 0 for trained models.
+- **The 95% interval is calibrated.** MC Dropout alone gave intervals that held the true yield
+  only 26% of the time on unseen years. Each checkpoint now stores a conformal calibration
+  fitted on validation years, and the interval holds the true yield 87% of the time (V1: 92%).
+  Honest intervals are wide, about ±58% of the predicted yield, so typical confidence is around
+  40%. Confidence is 100 × (1 − half-width / yield) and is not clipped.
 - Only wheat and maize are in the training data. Rice and soybean still get a prediction, but
   the response marks them with `"crop_in_training_data": false`.
 
@@ -178,8 +187,9 @@ pip install -r requirements.txt
 cp .env.example .env
 # edit .env: set TERRAVISION_API_KEY, GROQ_API_KEY (for the agent), etc.
 
-# 4. (Optional) Authenticate Earth Engine: without this, the API runs in
-#    transparent demo mode using labeled placeholder satellite data
+# 4. (Optional) Authenticate Earth Engine. Without it, the API reads free open
+#    data instead (Planetary Computer, Open-Meteo); check it works with:
+python -m terravision.opendata 31.52 74.36 Wheat 4
 earthengine authenticate
 
 # 5. Run the API
@@ -205,7 +215,7 @@ curl http://127.0.0.1:8000/v1/health
 
 curl -s -X POST http://127.0.0.1:8000/v1/predict \
   -H "X-API-Key: your-key-here" -H "Content-Type: application/json" \
-  -d '{"lat":31.5204,"lon":74.3587,"crop":"Wheat","include_report":true}'
+  -d '{"lat":31.5204,"lon":74.3587,"crop":"Wheat","harvest_month":4,"include_report":true}'
 ```
 
 **Every response includes explicit mode flags**: no silent fallbacks:
@@ -213,22 +223,29 @@ curl -s -X POST http://127.0.0.1:8000/v1/predict \
 ```json
 {
   "lat": 31.5204, "lon": 74.3587, "crop": "Wheat",
-  "ndvi": 0.5162,
-  "yield_adj_t_ha": 2.144,
-  "yield_std_t_ha": 0.225,
-  "ci_95_lower": 1.703,
-  "ci_95_upper": 2.585,
-  "confidence_pct": 89.5,
+  "ndvi": 0.4912,
+  "yield_adj_t_ha": 3.459,
+  "yield_std_t_ha": 1.03,
+  "ci_95_lower": 1.441,
+  "ci_95_upper": 5.477,
+  "confidence_pct": 41.6,
   "model_name": "TerraVisionTransformerV2",
   "model_mode": "trained",
-  "gee_mode": "demo",
+  "gee_mode": "open-data",
+  "input_sources": {"ndvi": "planetary-computer", "climate": "open-meteo"},
+  "season_window": {"start": "2025-11", "end": "2026-04"},
   "inference_ms": 6.0
 }
 ```
 
-`ndvi` is the most recent month of the 6-month sequence. The std and the 95% interval are in
-t/ha, the same unit as `yield_adj_t_ha`: each MC Dropout sample goes through the same NDVI
-scaling and ERA5 correction as the reported yield, and the interval is centred on it.
+The model reads the 6 months ending in the harvest month, as in training. By default that is a
+typical month for the crop and hemisphere (wheat: June in the north); send `harvest_month` for
+local calendars, such as 4 for wheat in Punjab. `ndvi` is the harvest month's value. The std and
+the 95% interval are in t/ha, the same unit as `yield_adj_t_ha`, and the interval is centred on
+it. Without Earth Engine, NDVI comes from Sentinel-2 on the Microsoft Planetary Computer and
+climate from Open-Meteo (ERA5-Land, data by Open-Meteo.com, CC BY 4.0); if either is
+unreachable, that input falls back to a labeled demo value and the service is skipped for 10
+minutes.
 
 ---
 
@@ -325,13 +342,15 @@ evaluated above, with the limits listed there.
 
 - **Limited training data.** Two crops in two European countries. The model has not been tested
   on other regions, such as South Asia; see [Model Evaluation](#-model-evaluation).
-- **Without Earth Engine, inputs are invented.** The GEE project is not registered yet, so the
-  API runs with labeled demo inputs (`gee_mode: "demo"`) and its predictions are illustrations,
-  not estimates. Earth Engine is free for noncommercial use (Community Tier).
+- **Open-data inputs are new.** Without Earth Engine the API reads Sentinel-2 and ERA5-Land
+  from free open services. That code is tested offline (including real GeoTIFF reads) but has
+  had little live use; run `python -m terravision.opendata` to check it from your machine. If
+  both services are unreachable, inputs are labeled demo values (`gee_mode: "demo"`).
 - **Different satellites in training and live use.** Training NDVI is regional MODIS; live NDVI
   is Sentinel-2 around the point. Both measure the same index, at very different resolutions.
-- **The live window is the last 6 months**, while training windows end at harvest. A request
-  made mid-season sees a different part of the crop cycle than the model learned from.
+- **Harvest month defaults are rough.** One month per crop and hemisphere cannot fit every
+  region; pass `harvest_month` when you know it. A forecast for a season still in progress is
+  not supported: the model always reads the last completed season.
 - **Agent eval flakiness**: see [LLM Agent Layer](#-llm-agent-layer) above.
 
 **Resolved:** `train.py` was previously out of sync with `core.py` (referenced a removed
