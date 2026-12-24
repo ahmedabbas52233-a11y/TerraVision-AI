@@ -3,6 +3,7 @@ TerraVision AI: train the V2 model on real yields (CY-Bench).
 
     python -m terravision.train_real                 # downloads the CY-Bench sample
     python -m terravision.train_real --data PATH     # a full CY-Bench download
+    python -m terravision.train_real --data cybench_prepared.npz   # from scripts/prepare_cybench.py
 
 Writes models/terravision_v2.pth, models/terravision_v1.pth and
 models/training_stats.json. V2 reads the 6-month sequence; V1 reads only the
@@ -37,9 +38,16 @@ from terravision.core import (
     TerraVisionTransformerV2,
     compute_yield,
     era5_yield_adjustment,
+    location_features,
     mc_dropout_confidence,
 )
-from terravision.data_cybench import Dataset, download_sample, load_cybench
+from terravision.data_cybench import (
+    Dataset,
+    download_sample,
+    load_cybench,
+    load_prepared,
+    load_prepared_coords,
+)
 
 log = logging.getLogger("terravision.train_real")
 
@@ -52,6 +60,16 @@ def _scale_factor(ds: Dataset) -> np.ndarray:
     """compute_yield(raw, ndvi, crop) == raw * factor, for the latest month's NDVI."""
     return np.array(
         [compute_yield(1.0, x[-1, 0], c) for x, c in zip(ds.X, ds.crop, strict=True)]
+    )
+
+
+def add_location(ds: Dataset, lat: np.ndarray, lon: np.ndarray) -> None:
+    """Append each region's location (unit-sphere x, y, z) to every month of X."""
+    loc = np.array(
+        [location_features(a, o) for a, o in zip(lat, lon, strict=True)], np.float32
+    )
+    ds.X = np.concatenate(
+        [ds.X, np.repeat(loc[:, None, :], ds.X.shape[1], axis=1)], axis=2
     )
 
 
@@ -81,19 +99,36 @@ def fit_model(
     val: np.ndarray,
     seed: int,
     version: str = "v2",
-    epochs: int = 400,
+    epochs: int | None = None,
     lr: float = 1e-3,
     weight_decay: float = 1e-3,
-    batch: int = 64,
+    batch: int | None = None,
+    patience: int | None = None,
 ) -> tuple[torch.nn.Module, float]:
-    """Train in t/ha space: the loss is on compute_yield(raw), not on raw output."""
+    """
+    Train in t/ha space: the loss is on compute_yield(raw), not on raw output.
+    Defaults scale with the data: small sets get many small-batch epochs, large
+    ones (the full CY-Bench) bigger batches and early stopping on validation loss.
+    """
+    n_train = int(train.sum())
+    large = n_train > 20_000
+    epochs = epochs or (150 if large else 400)
+    batch = batch or (1024 if large else 64)
+    patience = patience or (20 if large else epochs)
+    if large:
+        lr = max(lr, 2e-3)
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     X = _inputs(ds, version)
     y = torch.tensor(ds.y, dtype=torch.float32)
     k = torch.tensor(_scale_factor(ds), dtype=torch.float32)
 
-    model = TerraVisionTransformerV2() if version == "v2" else TerraVisionTransformer()
+    dim = X.shape[-1]
+    model = (
+        TerraVisionTransformerV2(input_dim=dim)
+        if version == "v2"
+        else TerraVisionTransformer(input_dim=dim)
+    )
     flat = X[torch.from_numpy(train)].reshape(-1, X.shape[-1])
     model.feat_mean.copy_(flat.mean(0))
     model.feat_std.copy_(flat.std(0).clamp_min(1e-6))
@@ -101,7 +136,7 @@ def fit_model(
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     tr_idx = np.where(train)[0]
     va_idx = torch.from_numpy(np.where(val)[0])
-    best_loss, best_state = float("inf"), None
+    best_loss, best_state, since_best = float("inf"), None, 0
 
     for _ in range(epochs):
         model.train()
@@ -117,8 +152,12 @@ def fit_model(
         with torch.no_grad():
             v = ((model(X[va_idx]).squeeze(1) * k[va_idx] - y[va_idx]) ** 2).mean().item()
         if v < best_loss:
-            best_loss = v
+            best_loss, since_best = v, 0
             best_state = {n: t.clone() for n, t in model.state_dict().items()}
+        else:
+            since_best += 1
+            if since_best >= patience:
+                break
 
     model.load_state_dict(best_state)
     model.eval()
@@ -162,23 +201,55 @@ def _anomaly_r2(ds: Dataset, pred: np.ndarray, mask: np.ndarray) -> float:
     return round(r2_score(ya[mask], pa[mask]), 3)
 
 
+def _by_country(
+    ds: Dataset, pred: np.ndarray, mask: np.ndarray, min_n: int = 200
+) -> dict:
+    """Test-set metrics per crop and country, for sets with enough samples."""
+    out = {}
+    for c, k in sorted(set(zip(ds.crop[mask], ds.country[mask], strict=True))):
+        m = mask & (ds.crop == c) & (ds.country == k)
+        if m.sum() >= min_n:
+            out[f"{c} {k}"] = {
+                "r2": round(r2_score(ds.y[m], pred[m]), 3),
+                "mae_t_ha": round(mean_absolute_error(ds.y[m], pred[m]), 3),
+                "n": int(m.sum()),
+            }
+    return out
+
+
 def _best_fit(ds, train, val, seeds, version):
     """Pick the seed by validation loss only; test data stays unseen."""
     fits = [fit_model(ds, train, val, s, version) for s in seeds]
     return min(fits, key=lambda f: f[1])[0]
 
 
-def calibrate(model: torch.nn.Module, ds: Dataset, mask: np.ndarray, level=0.95) -> float:
+CI_POWERS = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+
+def calibrate(
+    model: torch.nn.Module, ds: Dataset, mask: np.ndarray, level=0.95
+) -> tuple[float, float]:
     """
-    Split-conformal calibration on held-out data: the 95th percentile of
-    |error| / predicted yield. Stored in the model so the API's 95% interval
-    reflects real errors, not only MC Dropout spread.
+    Split-conformal calibration on held-out data. The interval half-width is
+    q * yield ** p: p = 1 is proportional to the yield, p = 0 a fixed width.
+    For each p, q is the 95th percentile of |error| / yield ** p, so every
+    choice covers 95% of the calibration data; the p with the narrowest median
+    interval is kept. Stored in the model so the API's interval reflects real
+    errors, not only MC Dropout spread.
     """
-    pred = predict_t_ha(model, ds)
-    score = np.abs(ds.y - pred)[mask] / np.maximum(pred[mask], 0.1)
-    q = float(np.quantile(score, level))
+    pred = np.maximum(predict_t_ha(model, ds)[mask], 0.1)
+    err = np.abs(ds.y[mask] - pred)
+    best = None
+    for p in CI_POWERS:
+        scale = pred**p
+        q = float(np.quantile(err / scale, level))
+        width = float(np.median(q * scale))
+        if best is None or width < best[2]:
+            best = (q, p, width)
+    q, p, _ = best
     model.ci_rel_halfwidth.fill_(q)
-    return q
+    model.ci_power.fill_(p)
+    return q, p
 
 
 def interval_check(
@@ -248,10 +319,12 @@ def temporal_evaluation(ds: Dataset, seeds: list[int]) -> tuple[dict, dict]:
             ds.y, _boosting(ds, train), ds.crop, test
         ),
         "year_to_year_anomaly_r2": _anomaly_r2(ds, pred, test),
+        "terravision_v2_by_country": _by_country(ds, pred, test),
         "interval_calibration": {
-            "method": "split conformal on validation years, relative to predicted yield",
-            "v2_relative_half_width": round(q["v2"], 3),
-            "v1_relative_half_width": round(q["v1"], 3),
+            "method": "split conformal on validation years; half-width = q * yield ** p, "
+            "p chosen for the narrowest interval at 95% coverage",
+            "v2": {"q": round(q["v2"][0], 3), "p": q["v2"][1]},
+            "v1": {"q": round(q["v1"][0], 3), "p": q["v1"][1]},
         },
         "interval_check_v2": interval_check(models["v2"], ds, test),
         "interval_check_v1": interval_check(models["v1"], ds, test),
@@ -301,10 +374,15 @@ def main() -> None:
     ap.add_argument(
         "--no-spatial", action="store_true", help="skip region cross-validation"
     )
+    ap.add_argument(
+        "--no-location", action="store_true", help="train on weather inputs only"
+    )
     args = ap.parse_args()
 
     root = Path(args.data) if args.data else download_sample(ROOT / ".cache" / "cybench")
-    ds = load_cybench(root)
+    ds = load_prepared(root) if root.suffix == ".npz" else load_cybench(root)
+    if root.suffix == ".npz" and not args.no_location:
+        add_location(ds, *load_prepared_coords(root))
     log.info("Loaded %d region-years from %s", len(ds.y), root)
 
     temporal, models = temporal_evaluation(ds, list(range(args.seeds)))
@@ -336,7 +414,7 @@ def main() -> None:
             "Metrics are in t/ha on data the model never saw. Region means beat the "
             "model on known regions, because most yield variation is local "
             "(irrigation, soil, practice); they cannot be used for new locations. "
-            "Trained only on wheat and maize in Spain and the Netherlands."
+            f"Trained on wheat and maize in {len(set(ds.country))} countries."
         ),
     }
     (MODEL_DIR / "training_stats.json").write_text(json.dumps(stats, indent=2) + "\n")

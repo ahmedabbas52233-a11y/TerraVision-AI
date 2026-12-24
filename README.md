@@ -25,11 +25,11 @@ estimation, a production FastAPI backend, and an LLM tool-calling agent layer on
 TerraVision AI is a research-grade **prototype**, not a validated production system. It
 demonstrates an end-to-end ML engineering pipeline:
 
-1. A small Spatio-Temporal Transformer (~25K params) trained on **real reported yields**: 1,764
-   region-years of wheat and maize in Spain and the Netherlands from the CY-Bench benchmark,
-   with NDVI, temperature and soil moisture for the 6 months before harvest. On years and on
-   regions it never saw it reaches R² 0.74 and 0.69 (see [Model Evaluation](#-model-evaluation)),
-   with clear limits listed there.
+1. A small Spatio-Temporal Transformer (~25K params) trained on **real reported yields**:
+   208,378 region-years of wheat and maize in 43 countries from the full CY-Bench benchmark,
+   with NDVI, temperature and soil moisture for the 6 months before harvest, plus the field's
+   location. On years it never saw it reaches R² 0.67, and on regions it never saw R² 0.80
+   (see [Model Evaluation](#-model-evaluation)), with clear limits listed there.
 2. A live satellite/climate data pipeline: Google Earth Engine when configured, otherwise free
    keyless open data (Sentinel-2 from the Microsoft Planetary Computer, ERA5-Land from
    Open-Meteo), with a labeled fallback to demo values. Each response says which source fed
@@ -130,43 +130,52 @@ trained with, and it is the model the API and the Streamlit app load.
 The V2 model is trained on **real data** from
 [CY-Bench](https://doi.org/10.5194/essd-18-3997-2026) (Paudel, Kallenberg et al., 2026): official
 subnational yields paired with MODIS NDVI, AgERA5 temperature and GLDAS soil moisture. Each sample
-is one region and harvest year, with the 6 months before harvest as input. The public CY-Bench
-sample covers wheat and maize in Spain and the Netherlands, 2003 to 2020: 1,764 region-years.
+is one region and harvest year, with the 6 months before harvest as input, plus the region's
+location (latitude and longitude as a point on the globe). The full benchmark gives 208,378
+region-years of wheat and maize in 43 countries, 2003 to 2023; Brazil and the United States make
+up most of it.
 
 Every score is in t/ha on data the model never saw:
 
 | Test | TerraVision V2 | V1 (harvest month only) | Per-crop average | Gradient boosting, same inputs |
 |---|---|---|---|---|
-| Unseen years (train to 2014, test 2017 to 2020) | **R² 0.74**, RMSE 2.15 t/ha | R² 0.69 | R² 0.41 | R² 0.75 |
-| Unseen regions (5-fold cross-validation) | **R² 0.69**, RMSE 2.19 t/ha | R² 0.56 | R² 0.35 | R² 0.74 |
+| Unseen years (train to 2014, validate 2015 to 2016, test 2017 to 2023: 58,714 region-years) | **R² 0.67**, RMSE 1.82 t/ha | R² 0.62 | R² -0.01 | R² 0.70 |
+| Unseen regions (5-fold cross-validation over regions) | **R² 0.80**, RMSE 1.36 t/ha | R² 0.73 | R² 0.08 | R² 0.83 |
 
-V1 is the fallback model, used only if the V2 checkpoint is missing.
+V1 is the fallback model, used only if the V2 checkpoint is missing. The previous models, trained
+on the Spain and Netherlands sample only, score R² -1.2 on the same unseen-years test: they did
+not transfer to other countries.
 
 What these numbers do and do not show:
 
-- Most of the skill comes from telling climates apart (cool, wet Netherlands versus hot, dry
-  Spain). Within one country the model only shows real skill for Spanish maize (R² 0.54).
+- Location matters. Without it, V2 scored R² 0.60 on unseen years and below zero for German
+  wheat; with it, 0.67. Gradient boosting on the same inputs is still slightly better.
+- Within single countries the picture is mixed: R² 0.57 for wheat in France and India, 0.48 for
+  wheat in the US and Italy, 0.39 for US maize, but only 0.17 for Brazilian maize and about 0 for
+  Brazilian and German wheat. Per-country numbers are in `models/training_stats.json`.
 - It does **not** predict good versus bad years within a region: on year-to-year changes its
-  R² is below zero.
-- A region's own historical average beats it on known regions (R² 0.85), because most yield
-  variation is local (irrigation, soil, practice). That average is not available for a new
+  R² is below zero (-0.12).
+- A region's own historical average is about as good on known regions (R² 0.69), because most
+  yield variation is local (irrigation, soil, practice). That average is not available for a new
   location, which is how the API is used.
-- The hand-made ERA5 correction made the trained model much worse on held-out years (R² 0.74
-  to -1.0), so it is not applied to either model. `yield_delta_t_ha` is 0 for trained models.
-- **The 95% interval is calibrated.** MC Dropout alone gave intervals that held the true yield
-  only 26% of the time on unseen years. Each checkpoint now stores a conformal calibration
-  fitted on validation years, and the interval holds the true yield 87% of the time (V1: 92%).
-  Honest intervals are wide, about ±58% of the predicted yield, so typical confidence is around
-  40%. Confidence is 100 × (1 − half-width / yield) and is not clipped.
+- The hand-made ERA5 correction makes the trained model worse, so it is not applied to either
+  model. `yield_delta_t_ha` is 0 for trained models.
+- **The 95% interval is calibrated.** Each checkpoint stores a split-conformal calibration fitted
+  on validation years. The half-width is q × yield^p, with p chosen for the narrowest interval
+  that still covers 95% of the validation data (p = 0.5 for V2). On the unseen years the interval
+  holds the true yield 91% of the time. Honest intervals are wide, typically about ±3 t/ha, so
+  confidence (100 × (1 − half-width / yield), not clipped) is usually low: median 22%, and 0% for
+  low yields where the interval is wider than the yield itself.
 - Only wheat and maize are in the training data. Rice and soybean still get a prediction, but
   the response marks them with `"crop_in_training_data": false`.
 
-Full numbers are in `models/training_stats.json`. To retrain (downloads the CY-Bench sample, about
-270 MB, into `.cache/`):
+Full numbers are in `models/training_stats.json`. To retrain on the full benchmark, download
+CY-Bench, reduce it to one small file, then train (about an hour on a laptop CPU):
 
 ```bash
-python -m terravision.train_real                    # sample: Spain and the Netherlands
-python -m terravision.train_real --data path/to/cybench-data   # full CY-Bench download
+python scripts/prepare_cybench.py cybench-data.zip cybench_prepared.npz   # zip or extracted folder
+python -m terravision.train_real --data cybench_prepared.npz
+python -m terravision.train_real                    # or: the public sample (Spain, Netherlands)
 ```
 
 ---
@@ -223,17 +232,17 @@ curl -s -X POST http://127.0.0.1:8000/v1/predict \
 ```json
 {
   "lat": 31.5204, "lon": 74.3587, "crop": "Wheat",
-  "ndvi": 0.4912,
-  "yield_adj_t_ha": 3.459,
-  "yield_std_t_ha": 1.03,
-  "ci_95_lower": 1.441,
-  "ci_95_upper": 5.477,
-  "confidence_pct": 41.6,
+  "ndvi": 0.5162,
+  "yield_adj_t_ha": 1.867,
+  "yield_std_t_ha": 1.098,
+  "ci_95_lower": 0.0,
+  "ci_95_upper": 4.018,
+  "confidence_pct": 0.0,
   "model_name": "TerraVisionTransformerV2",
   "model_mode": "trained",
-  "gee_mode": "open-data",
-  "input_sources": {"ndvi": "planetary-computer", "climate": "open-meteo"},
-  "season_window": {"start": "2025-11", "end": "2026-04"},
+  "gee_mode": "demo",
+  "input_sources": {"ndvi": "demo", "climate": "demo"},
+  "season_window": {"start": "2026-01", "end": "2026-06"},
   "inference_ms": 6.0
 }
 ```
@@ -381,9 +390,9 @@ degradation path (e.g. if a checkpoint file goes missing), not as the primary co
 | Parameter | Value |
 | --- | --- |
 | Framework | PyTorch 2.x |
-| Optimiser | AdamW (lr = 1e-3, weight_decay = 1e-3), best of 5 seeds on validation years |
+| Optimiser | AdamW (lr = 2e-3, weight_decay = 1e-3, batch 1024), early stopping, best of 3 seeds on validation years |
 | Loss | MSE on yield in t/ha |
-| Training data | CY-Bench sample: wheat and maize, Spain and the Netherlands, 2003 to 2020 |
+| Training data | Full CY-Bench: wheat and maize, 43 countries, 2003 to 2023, 208,378 region-years |
 | Satellite source | Sentinel-2 SR Harmonized (GEE), demo fallback available |
 | Agent LLM | Groq: Llama 3.3 70B |
 
@@ -426,9 +435,9 @@ appropriate credit. Commercial enquiries: [ahmedabbas52233@gmail.com](mailto:ahm
 
 ## ⚠️ Disclaimer
 
-> **RESEARCH & EDUCATIONAL USE ONLY.** TerraVision AI is a research prototype trained on a small
-> real dataset (wheat and maize in Spain and the Netherlands). Yield predictions and carbon
-> estimates are **not validated for other regions or crops** and are not intended for
+> **RESEARCH & EDUCATIONAL USE ONLY.** TerraVision AI is a research prototype trained on real
+> wheat and maize yields from 43 countries. Yield predictions and carbon estimates are **not
+> validated for other crops or for field-level use** and are not intended for
 > operational agricultural decision-making, financial
 > planning, insurance, or policy formulation. Software provided "AS IS" without warranty of any
 > kind.

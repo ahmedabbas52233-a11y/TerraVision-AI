@@ -473,7 +473,13 @@ async def predict(request: Request, req: PredictRequest) -> PredictResponse:
             return ndvi_val, ybase, yadj, conf, "mock"
 
         ndvi_val, ybase, yadj, conf = predict_yield(
-            _MODEL, cast(list, features), req.crop, era5, n_passes=req.mc_passes
+            _MODEL,
+            cast(list, features),
+            req.crop,
+            era5,
+            n_passes=req.mc_passes,
+            lat=req.lat,
+            lon=req.lon,
         )
         return ndvi_val, ybase, yadj, conf, "trained"
 

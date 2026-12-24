@@ -9,6 +9,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Both models are retrained on the full CY-Bench benchmark: 208,378 region-years of wheat and
+  maize in 43 countries, 2003 to 2023 (previously 1,764 in Spain and the Netherlands). On unseen
+  years V2 reaches R² 0.67 (RMSE 1.82 t/ha); on unseen regions R² 0.80. The previous models
+  scored R² -1.2 on the same test.
+- The models take the field's location as an input (latitude and longitude on the unit sphere).
+  This alone lifts R² on unseen years from 0.60 to 0.67. `predict_yield` takes `lat` and `lon`,
+  and checkpoints record whether they use location, so older checkpoints still load.
+- `scripts/prepare_cybench.py` turns the 6 GB CY-Bench download into one small `.npz`;
+  `train_real --data file.npz` trains on it, with batch size and early stopping scaled to the data.
+- The 95% interval width now scales as q × yield^p, with p chosen at calibration for the
+  narrowest interval at 95% coverage. Median confidence on unseen years rises from 13% to 22%.
+- Per-country test metrics in `models/training_stats.json`.
 - Real inputs without Earth Engine (`terravision/opendata.py`): monthly Sentinel-2 NDVI from the
   Microsoft Planetary Computer and ERA5-Land temperature, soil moisture and rain from Open-Meteo,
   both keyless. Failed services are skipped for 10 minutes. `python -m terravision.opendata`

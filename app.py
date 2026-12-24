@@ -424,7 +424,7 @@ with col_left:
         with progress.container(), st.spinner("⚡ Step 4/4 — Running ST-Transformer …"):
             if model is not None:
                 ndvi, yield_base, yield_adj, conf_result = predict_yield(
-                    model, features, crop, era5, n_passes=15
+                    model, features, crop, era5, n_passes=15, lat=lat, lon=lon
                 )
             else:
                 # [FIX-C] synthetic inference — no checkpoint needed

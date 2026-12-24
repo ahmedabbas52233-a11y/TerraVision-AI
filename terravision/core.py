@@ -129,6 +129,9 @@ class TerraVisionTransformer(nn.Module):
         # Conformal calibration: half-width of the 95% interval as a fraction of
         # the predicted yield, measured on held-out years. 0 = not calibrated.
         self.register_buffer("ci_rel_halfwidth", torch.zeros(()))
+        # Interval half-width = ci_rel_halfwidth * yield ** ci_power. 1 = proportional
+        # to the yield (older checkpoints); smaller values widen less for big yields.
+        self.register_buffer("ci_power", torch.ones(()))
         self.input_proj = nn.Linear(input_dim, model_dim)
         self.attention = nn.MultiheadAttention(model_dim, num_heads=4, batch_first=True)
         self.ffn = nn.Sequential(
@@ -173,6 +176,9 @@ class TerraVisionTransformerV2(nn.Module):
         # Conformal calibration: half-width of the 95% interval as a fraction of
         # the predicted yield, measured on held-out years. 0 = not calibrated.
         self.register_buffer("ci_rel_halfwidth", torch.zeros(()))
+        # Interval half-width = ci_rel_halfwidth * yield ** ci_power. 1 = proportional
+        # to the yield (older checkpoints); smaller values widen less for big yields.
+        self.register_buffer("ci_power", torch.ones(()))
         self.input_proj = nn.Linear(input_dim, model_dim)
         self.attention = nn.MultiheadAttention(model_dim, num_heads=4, batch_first=True)
         self.ffn = nn.Sequential(
@@ -209,6 +215,35 @@ def is_v2(model: nn.Module) -> bool:
     return getattr(model, "SEQ_LEN", 1) > 1
 
 
+# Weather inputs per month: NDVI, temperature (K), soil moisture (m3/m3).
+N_WEATHER = 3
+N_LOCATION = 3
+
+
+def location_features(lat: float, lon: float) -> list[float]:
+    """
+    Latitude and longitude as a point on the unit sphere, so the model sees
+    179 and -179 degrees of longitude as neighbours.
+    """
+    la, lo = math.radians(lat), math.radians(lon)
+    return [math.sin(la), math.cos(la) * math.sin(lo), math.cos(la) * math.cos(lo)]
+
+
+def uses_location(model: nn.Module) -> bool:
+    """True for checkpoints trained with location inputs (6 features per month)."""
+    return model.input_proj.in_features == N_WEATHER + N_LOCATION
+
+
+def with_location(model: nn.Module, features: list, lat: float, lon: float) -> list:
+    """Append the location features to a V1 vector or to every month of a V2 sequence."""
+    if not uses_location(model):
+        return features
+    loc = location_features(lat, lon)
+    if features and isinstance(features[0], (list, tuple)):
+        return [list(month) + loc for month in features]
+    return list(features) + loc
+
+
 def load_model() -> nn.Module | None:
     """
     Load model checkpoint.  V2 is preferred; V1 is the fallback.
@@ -221,9 +256,13 @@ def load_model() -> nn.Module | None:
     ):
         if ckpt.exists():
             try:
-                model = cls()
                 state = torch.load(str(ckpt), map_location="cpu", weights_only=True)
-                model.load_state_dict(state)
+                # The checkpoint decides the input size: 3 (weather) or 6 (+ location).
+                model = cls(input_dim=int(state["input_proj.weight"].shape[1]))
+                missing, unexpected = model.load_state_dict(state, strict=False)
+                # Checkpoints from before ci_power keep its default (proportional).
+                if unexpected or set(missing) - {"ci_power"}:
+                    raise RuntimeError(f"checkpoint mismatch: {missing or unexpected}")
                 model.eval()
                 return model
             except Exception as exc:  # noqa: BLE001
@@ -685,8 +724,9 @@ def mc_dropout_confidence(
     # trained with conformal calibration stores how wide the interval must be
     # (relative to the yield) to cover real errors; use that when it is larger.
     rel = float(getattr(model, "ci_rel_halfwidth", torch.zeros(())))
+    power = float(getattr(model, "ci_power", torch.ones(())))
     if to_yield is not None and rel > 0:
-        half_width = max(rel * abs(centre), 1.96 * std_y)
+        half_width = max(rel * abs(centre) ** power, 1.96 * std_y)
         std_y = half_width / 1.96
     else:
         half_width = 1.96 * std_y
@@ -740,12 +780,19 @@ def predict_yield(
     crop: str,
     era5: dict,
     n_passes: int = 20,
+    lat: float | None = None,
+    lon: float | None = None,
 ) -> tuple[float, float, float, ConfidenceResult]:
     """
     Run the model on prepared features.
     Returns (ndvi, base_yield_t_ha, era5_adjusted_yield_t_ha, confidence).
+    Models trained with location inputs need ``lat`` and ``lon``.
     """
     ndvi = current_ndvi(features)
+    if uses_location(model):
+        if lat is None or lon is None:
+            raise ValueError("This model needs lat and lon to make a prediction")
+        features = with_location(model, features, lat, lon)
     tensor = torch.tensor([features], dtype=torch.float32)
 
     # Both models are trained on real yields and already see temperature and soil

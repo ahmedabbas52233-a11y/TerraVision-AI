@@ -162,3 +162,27 @@ def load_cybench(root: str | pathlib.Path) -> Dataset:
             for k in Dataset.__dataclass_fields__
         }
     )
+
+
+def load_prepared(path: str | pathlib.Path) -> Dataset:
+    """
+    Load the .npz written by scripts/prepare_cybench.py: the full CY-Bench
+    wheat and maize sets, already reduced to 6-month sequences per region-year.
+    """
+    d = np.load(path)
+    return Dataset(
+        X=d["X"].astype(np.float32),
+        y=d["y"].astype(np.float32),
+        crop=d["crop"].astype(str),
+        country=d["country"].astype(str),
+        region=d["region"].astype(str),
+        year=d["year"].astype(int),
+        prec_last_month=d["prec_last_month"].astype(np.float32),
+        temp_last_month=d["temp_last_month"].astype(np.float32),
+    )
+
+
+def load_prepared_coords(path: str | pathlib.Path) -> tuple[np.ndarray, np.ndarray]:
+    """Latitude and longitude of each region-year in a prepared .npz."""
+    d = np.load(path)
+    return d["lat"].astype(np.float32), d["lon"].astype(np.float32)
