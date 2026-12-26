@@ -28,12 +28,16 @@ httpx>=0.27.0
 python-multipart>=0.0.9    # ← for GeoJSON file uploads in /v1/predict/batch
 
 # ── Environment / utils ───────────────────────────────────────────────────────
-python-dateutil>=2.8.2       # ← month arithmetic for the V2 6-month Sentinel-2 sequence
 python-dotenv>=1.0.0         # ← loads .env for local dev (docker-compose uses it too)
+
+# ── Open data without Earth Engine (terravision/opendata.py) ─────────────────
+requests>=2.31.0             # ← Open-Meteo ERA5 / ERA5-Land climate, no key
+pystac-client>=0.8.0         # ← Microsoft Planetary Computer STAC search
+planetary-computer>=1.0.0    # ← signs Planetary Computer asset URLs (no account)
+rasterio>=1.3.10             # ← reads Sentinel-2 bands from cloud-optimised GeoTIFFs
 
 # ── LLM agent (agent/loop.py, agent/eval.py) ─────────────────────────────────
 groq>=0.9.0
-requests>=2.31.0
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 pytest>=8.2.0

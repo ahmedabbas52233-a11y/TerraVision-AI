@@ -1,18 +1,81 @@
 {
-  "generated_utc": "2026-12-20T23:30:46.850112+00:00",
-  "model_version": "TerraVisionTransformerV2",
+  "generated_utc": "2026-12-24T11:01:11.464340+00:00",
+  "model_version": "TerraVisionTransformerV2 (V1 is the harvest-month-only fallback)",
   "training_data": {
     "source": "CY-Bench (Paudel, Kallenberg et al. 2026, doi:10.5194/essd-18-3997-2026)",
     "subset": [
+      "Maize AO",
+      "Maize AR",
+      "Maize AT",
+      "Maize BE",
+      "Maize BF",
+      "Maize BG",
+      "Maize BR",
+      "Maize CN",
+      "Maize CZ",
+      "Maize DE",
+      "Maize DK",
+      "Maize EL",
       "Maize ES",
+      "Maize ET",
+      "Maize FR",
+      "Maize HR",
+      "Maize HU",
+      "Maize IN",
+      "Maize IT",
+      "Maize LS",
+      "Maize LT",
+      "Maize MG",
+      "Maize ML",
+      "Maize MW",
+      "Maize MX",
+      "Maize MZ",
+      "Maize NE",
       "Maize NL",
+      "Maize PL",
+      "Maize PT",
+      "Maize RO",
+      "Maize SE",
+      "Maize SK",
+      "Maize SN",
+      "Maize TD",
+      "Maize US",
+      "Maize ZA",
+      "Maize ZM",
+      "Wheat AR",
+      "Wheat AT",
+      "Wheat AU",
+      "Wheat BE",
+      "Wheat BG",
+      "Wheat BR",
+      "Wheat CN",
+      "Wheat CZ",
+      "Wheat DE",
+      "Wheat DK",
+      "Wheat EE",
+      "Wheat EL",
       "Wheat ES",
-      "Wheat NL"
+      "Wheat FI",
+      "Wheat FR",
+      "Wheat HR",
+      "Wheat HU",
+      "Wheat IE",
+      "Wheat IN",
+      "Wheat IT",
+      "Wheat LT",
+      "Wheat LV",
+      "Wheat NL",
+      "Wheat PL",
+      "Wheat PT",
+      "Wheat RO",
+      "Wheat SE",
+      "Wheat SK",
+      "Wheat US"
     ],
-    "samples": 1764,
+    "samples": 208378,
     "years": [
       2003,
-      2020
+      2023
     ],
     "inputs": "6 months to harvest: NDVI (MOD09CMG), mean temperature K (AgERA5), surface soil moisture m3/m3 (GLDAS)",
     "target": "reported subnational yield, t/ha"
@@ -20,77 +83,184 @@
   "evaluation_temporal": {
     "split": "train <=2014, validation 2015-2016, test 2017-2020",
     "terravision_v2": {
-      "r2": 0.736,
-      "rmse_t_ha": 2.15,
-      "mae_t_ha": 1.614,
-      "n": 423,
-      "r2_wheat": 0.697,
-      "r2_maize": 0.43
+      "r2": 0.671,
+      "rmse_t_ha": 1.82,
+      "mae_t_ha": 1.352,
+      "n": 58714,
+      "r2_wheat": 0.729,
+      "r2_maize": 0.617
+    },
+    "terravision_v1_harvest_month_only": {
+      "r2": 0.622,
+      "rmse_t_ha": 1.953,
+      "mae_t_ha": 1.465,
+      "n": 58714,
+      "r2_wheat": 0.686,
+      "r2_maize": 0.56
     },
     "terravision_v2_with_era5_adjustment": {
-      "r2": -1.009,
-      "rmse_t_ha": 5.931,
-      "mae_t_ha": 4.438,
-      "n": 423,
-      "r2_wheat": 0.59,
-      "r2_maize": -4.342
+      "r2": -0.64,
+      "rmse_t_ha": 4.067,
+      "mae_t_ha": 2.982,
+      "n": 58714,
+      "r2_wheat": 0.327,
+      "r2_maize": -0.994
     },
     "baseline_crop_mean": {
-      "r2": 0.41,
-      "rmse_t_ha": 3.214,
-      "mae_t_ha": 2.742,
-      "n": 423,
-      "r2_wheat": -0.0,
-      "r2_maize": -0.103
+      "r2": -0.007,
+      "rmse_t_ha": 3.186,
+      "mae_t_ha": 2.434,
+      "n": 58714,
+      "r2_wheat": -0.036,
+      "r2_maize": -0.148
     },
     "baseline_region_mean_known_regions": {
-      "r2": 0.848,
-      "rmse_t_ha": 1.633,
-      "mae_t_ha": 1.196,
-      "n": 423,
-      "r2_wheat": 0.87,
-      "r2_maize": 0.647
+      "r2": 0.687,
+      "rmse_t_ha": 1.776,
+      "mae_t_ha": 1.333,
+      "n": 58714,
+      "r2_wheat": 0.772,
+      "r2_maize": 0.632
     },
     "baseline_gradient_boosting_same_inputs": {
-      "r2": 0.75,
-      "rmse_t_ha": 2.092,
-      "mae_t_ha": 1.535,
-      "n": 423,
-      "r2_wheat": 0.743,
-      "r2_maize": 0.444
+      "r2": 0.697,
+      "rmse_t_ha": 1.748,
+      "mae_t_ha": 1.306,
+      "n": 58714,
+      "r2_wheat": 0.745,
+      "r2_maize": 0.648
     },
-    "year_to_year_anomaly_r2": -1.42
+    "year_to_year_anomaly_r2": -0.12,
+    "terravision_v2_by_country": {
+      "Maize AR": {
+        "r2": 0.136,
+        "mae_t_ha": 1.458,
+        "n": 1989
+      },
+      "Maize BR": {
+        "r2": 0.168,
+        "mae_t_ha": 1.642,
+        "n": 26406
+      },
+      "Maize DE": {
+        "r2": 0.418,
+        "mae_t_ha": 1.358,
+        "n": 579
+      },
+      "Maize FR": {
+        "r2": -0.261,
+        "mae_t_ha": 1.51,
+        "n": 365
+      },
+      "Maize IN": {
+        "r2": 0.043,
+        "mae_t_ha": 1.303,
+        "n": 467
+      },
+      "Maize IT": {
+        "r2": 0.14,
+        "mae_t_ha": 1.995,
+        "n": 370
+      },
+      "Maize US": {
+        "r2": 0.392,
+        "mae_t_ha": 1.487,
+        "n": 10146
+      },
+      "Wheat AR": {
+        "r2": 0.39,
+        "mae_t_ha": 0.75,
+        "n": 1665
+      },
+      "Wheat BR": {
+        "r2": -0.014,
+        "mae_t_ha": 0.631,
+        "n": 5636
+      },
+      "Wheat DE": {
+        "r2": 0.033,
+        "mae_t_ha": 0.899,
+        "n": 1422
+      },
+      "Wheat FR": {
+        "r2": 0.569,
+        "mae_t_ha": 0.876,
+        "n": 374
+      },
+      "Wheat IN": {
+        "r2": 0.568,
+        "mae_t_ha": 0.635,
+        "n": 426
+      },
+      "Wheat IT": {
+        "r2": 0.482,
+        "mae_t_ha": 0.849,
+        "n": 330
+      },
+      "Wheat US": {
+        "r2": 0.48,
+        "mae_t_ha": 0.77,
+        "n": 5648
+      }
+    },
+    "interval_calibration": {
+      "method": "split conformal on validation years; half-width = q * yield ** p, p chosen for the narrowest interval at 95% coverage",
+      "v2": {
+        "q": 1.574,
+        "p": 0.5
+      },
+      "v1": {
+        "q": 1.188,
+        "p": 0.75
+      }
+    },
+    "interval_check_v2": {
+      "n": 400,
+      "median_confidence_pct": 22.5,
+      "median_interval_width_t_ha": 6.4,
+      "share_of_true_yields_inside_95pct_interval": 0.91
+    },
+    "interval_check_v1": {
+      "n": 400,
+      "median_confidence_pct": 16.6,
+      "median_interval_width_t_ha": 6.87,
+      "share_of_true_yields_inside_95pct_interval": 0.915
+    }
   },
   "evaluation_spatial": {
     "split": "5-fold cross-validation over regions (unseen regions)",
     "terravision_v2": {
-      "r2": 0.692,
-      "rmse_t_ha": 2.185,
-      "mae_t_ha": 1.6,
-      "n": 1764,
-      "r2_wheat": 0.741,
-      "r2_maize": 0.4
+      "r2": 0.798,
+      "rmse_t_ha": 1.358,
+      "mae_t_ha": 1.009,
+      "n": 208378,
+      "r2_wheat": 0.752,
+      "r2_maize": 0.786
+    },
+    "terravision_v1_harvest_month_only": {
+      "r2": 0.732,
+      "rmse_t_ha": 1.561,
+      "mae_t_ha": 1.16,
+      "n": 208378,
+      "r2_wheat": 0.737,
+      "r2_maize": 0.706
     },
     "baseline_crop_mean": {
-      "r2": 0.354,
-      "rmse_t_ha": 3.165,
-      "mae_t_ha": 2.597,
-      "n": 1764,
-      "r2_wheat": -0.026,
-      "r2_maize": -0.033
+      "r2": 0.076,
+      "rmse_t_ha": 2.902,
+      "mae_t_ha": 2.339,
+      "n": 208378,
+      "r2_wheat": -0.0,
+      "r2_maize": -0.0
     },
     "baseline_gradient_boosting_same_inputs": {
-      "r2": 0.738,
-      "rmse_t_ha": 2.015,
-      "mae_t_ha": 1.434,
-      "n": 1764,
-      "r2_wheat": 0.813,
-      "r2_maize": 0.474
+      "r2": 0.832,
+      "rmse_t_ha": 1.239,
+      "mae_t_ha": 0.915,
+      "n": 208378,
+      "r2_wheat": 0.821,
+      "r2_maize": 0.817
     }
   },
-  "mc_dropout_example": {
-    "n_passes": 30,
-    "confidence_pct": 86.6
-  },
-  "note": "Metrics are in t/ha on data the model never saw. Region means beat the model on known regions, because most yield variation is local (irrigation, soil, practice); they cannot be used for new locations. Trained only on wheat and maize in Spain and the Netherlands."
+  "note": "Metrics are in t/ha on data the model never saw. Region means beat the model on known regions, because most yield variation is local (irrigation, soil, practice); they cannot be used for new locations. Trained on wheat and maize in 43 countries."
 }

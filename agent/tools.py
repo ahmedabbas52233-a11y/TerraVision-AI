@@ -79,6 +79,16 @@ TOOL_SCHEMAS = [
                         "description": "Whether to include a full human-readable report string",
                         "default": False,
                     },
+                    "harvest_month": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 12,
+                        "description": (
+                            "Month (1-12) this crop is harvested at this place, only if "
+                            "the user said it or it is well known (e.g. wheat in Punjab, "
+                            "Pakistan: 4). Leave out otherwise."
+                        ),
+                    },
                 },
                 "required": ["lat", "lon", "crop"],
             },
@@ -118,7 +128,11 @@ def geocode_location(place_name: str) -> dict:
 
 
 def predict_crop_yield(
-    lat: float, lon: float, crop: str, include_report: bool = False
+    lat: float,
+    lon: float,
+    crop: str,
+    include_report: bool = False,
+    harvest_month: int | None = None,
 ) -> dict:
     """Call the real TerraVision /v1/predict endpoint and return its JSON result."""
     try:
@@ -131,6 +145,7 @@ def predict_crop_yield(
                 "crop": crop,
                 "include_report": include_report,
                 "mc_passes": 20,
+                **({"harvest_month": int(harvest_month)} if harvest_month else {}),
             },
             timeout=20,
         )
@@ -140,7 +155,14 @@ def predict_crop_yield(
         notes = []
         if data.get("gee_mode") == "demo":
             notes.append(
-                "GEE running in demo mode (free-tier limits) — NDVI is mock data."
+                "No satellite or weather data was available, so the inputs are demo "
+                "values and the yield is only an illustration."
+            )
+        window = data.get("season_window") or {}
+        if window:
+            notes.append(
+                f"The model read the season {window.get('start')} to {window.get('end')} "
+                "(6 months ending at harvest)."
             )
         if data.get("model_mode") == "mock":
             notes.append(

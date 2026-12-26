@@ -7,6 +7,43 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Both models are retrained on the full CY-Bench benchmark: 208,378 region-years of wheat and
+  maize in 43 countries, 2003 to 2023 (previously 1,764 in Spain and the Netherlands). On unseen
+  years V2 reaches R² 0.67 (RMSE 1.82 t/ha); on unseen regions R² 0.80. The previous models
+  scored R² -1.2 on the same test.
+- The models take the field's location as an input (latitude and longitude on the unit sphere).
+  This alone lifts R² on unseen years from 0.60 to 0.67. `predict_yield` takes `lat` and `lon`,
+  and checkpoints record whether they use location, so older checkpoints still load.
+- `scripts/prepare_cybench.py` turns the 6 GB CY-Bench download into one small `.npz`;
+  `train_real --data file.npz` trains on it, with batch size and early stopping scaled to the data.
+- The 95% interval width now scales as q × yield^p, with p chosen at calibration for the
+  narrowest interval at 95% coverage. Median confidence on unseen years rises from 13% to 22%.
+- Per-country test metrics in `models/training_stats.json`.
+- Real inputs without Earth Engine (`terravision/opendata.py`): monthly Sentinel-2 NDVI from the
+  Microsoft Planetary Computer and ERA5-Land temperature, soil moisture and rain from Open-Meteo,
+  both keyless. Failed services are skipped for 10 minutes. `python -m terravision.opendata`
+  checks both from your machine.
+- API responses include `input_sources` and `season_window`; `gee_mode` can be `open-data`.
+- Requests accept `harvest_month`; the agent can pass it.
+- Conformal calibration of the 95% interval, stored in each checkpoint.
+
+### Changed
+
+- The live 6-month window now ends in the crop's harvest month, as in training, instead of
+  "the last 6 months".
+- Confidence is no longer floored at 85%. It is 100 × (1 − interval half-width / yield) and is
+  typically around 40% for V2: the calibrated interval holds the true yield 87% of the time on
+  unseen years, against 26% for raw MC Dropout.
+- V1 is retrained on the real data (harvest month only, R² 0.69 on unseen years).
+- The ERA5 correction is no longer applied to either trained model.
+- `python-dateutil` replaced by `pystac-client`, `planetary-computer` and `rasterio`.
+
+## [1.1.0] - 2026-12-21
+
+Real-data model and review fixes (pull requests #18 and #19).
+
 ### Changed
 
 - The V2 model is retrained on real yields: 1,764 region-years of wheat and maize in Spain and

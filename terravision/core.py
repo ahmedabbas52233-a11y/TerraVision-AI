@@ -21,6 +21,7 @@ Fixes applied in this version
 from __future__ import annotations
 
 import math
+import os
 import pathlib
 import threading
 from collections.abc import Callable
@@ -37,7 +38,9 @@ import torch.nn as nn
 
 MODEL_VERSION: str = "3.0.0"
 CARBON_FRACTION: float = 0.47  # IPCC 2006 Vol.4 AFOLU carbon fraction
-CONFIDENCE_FLOOR: float = 85.0  # minimum reported confidence (%)
+# Fixed confidence reported only in mock mode and in reports without a model.
+# MC Dropout confidence from a real model is not clipped to it.
+CONFIDENCE_FLOOR: float = 85.0
 
 # Crops present in the V2 model's real training data (CY-Bench). Other crops
 # still get a prediction, but the model has never seen a yield for them.
@@ -119,6 +122,16 @@ class TerraVisionTransformer(nn.Module):
 
     def __init__(self, input_dim: int = 3, model_dim: int = 64) -> None:
         super().__init__()
+        # Per-feature input scaling fitted on the training set and saved in the
+        # checkpoint. Defaults (0, 1) leave inputs unchanged.
+        self.register_buffer("feat_mean", torch.zeros(input_dim))
+        self.register_buffer("feat_std", torch.ones(input_dim))
+        # Conformal calibration: half-width of the 95% interval as a fraction of
+        # the predicted yield, measured on held-out years. 0 = not calibrated.
+        self.register_buffer("ci_rel_halfwidth", torch.zeros(()))
+        # Interval half-width = ci_rel_halfwidth * yield ** ci_power. 1 = proportional
+        # to the yield (older checkpoints); smaller values widen less for big yields.
+        self.register_buffer("ci_power", torch.ones(()))
         self.input_proj = nn.Linear(input_dim, model_dim)
         self.attention = nn.MultiheadAttention(model_dim, num_heads=4, batch_first=True)
         self.ffn = nn.Sequential(
@@ -138,6 +151,7 @@ class TerraVisionTransformer(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (batch, 3) → unsqueeze to (batch, 1, 3) for attention
+        x = (x - self.feat_mean) / self.feat_std
         x = self.input_proj(x.unsqueeze(1))  # (B, 1, 64)
         x, _ = self.attention(x, x, x)  # (B, 1, 64)
         return self.ffn(x.squeeze(1))  # (B, 1)
@@ -159,6 +173,12 @@ class TerraVisionTransformerV2(nn.Module):
         # checkpoint. Defaults (0, 1) leave inputs unchanged.
         self.register_buffer("feat_mean", torch.zeros(input_dim))
         self.register_buffer("feat_std", torch.ones(input_dim))
+        # Conformal calibration: half-width of the 95% interval as a fraction of
+        # the predicted yield, measured on held-out years. 0 = not calibrated.
+        self.register_buffer("ci_rel_halfwidth", torch.zeros(()))
+        # Interval half-width = ci_rel_halfwidth * yield ** ci_power. 1 = proportional
+        # to the yield (older checkpoints); smaller values widen less for big yields.
+        self.register_buffer("ci_power", torch.ones(()))
         self.input_proj = nn.Linear(input_dim, model_dim)
         self.attention = nn.MultiheadAttention(model_dim, num_heads=4, batch_first=True)
         self.ffn = nn.Sequential(
@@ -195,6 +215,35 @@ def is_v2(model: nn.Module) -> bool:
     return getattr(model, "SEQ_LEN", 1) > 1
 
 
+# Weather inputs per month: NDVI, temperature (K), soil moisture (m3/m3).
+N_WEATHER = 3
+N_LOCATION = 3
+
+
+def location_features(lat: float, lon: float) -> list[float]:
+    """
+    Latitude and longitude as a point on the unit sphere, so the model sees
+    179 and -179 degrees of longitude as neighbours.
+    """
+    la, lo = math.radians(lat), math.radians(lon)
+    return [math.sin(la), math.cos(la) * math.sin(lo), math.cos(la) * math.cos(lo)]
+
+
+def uses_location(model: nn.Module) -> bool:
+    """True for checkpoints trained with location inputs (6 features per month)."""
+    return model.input_proj.in_features == N_WEATHER + N_LOCATION
+
+
+def with_location(model: nn.Module, features: list, lat: float, lon: float) -> list:
+    """Append the location features to a V1 vector or to every month of a V2 sequence."""
+    if not uses_location(model):
+        return features
+    loc = location_features(lat, lon)
+    if features and isinstance(features[0], (list, tuple)):
+        return [list(month) + loc for month in features]
+    return list(features) + loc
+
+
 def load_model() -> nn.Module | None:
     """
     Load model checkpoint.  V2 is preferred; V1 is the fallback.
@@ -207,9 +256,13 @@ def load_model() -> nn.Module | None:
     ):
         if ckpt.exists():
             try:
-                model = cls()
                 state = torch.load(str(ckpt), map_location="cpu", weights_only=True)
-                model.load_state_dict(state)
+                # The checkpoint decides the input size: 3 (weather) or 6 (+ location).
+                model = cls(input_dim=int(state["input_proj.weight"].shape[1]))
+                missing, unexpected = model.load_state_dict(state, strict=False)
+                # Checkpoints from before ci_power keep its default (proportional).
+                if unexpected or set(missing) - {"ci_power"}:
+                    raise RuntimeError(f"checkpoint mismatch: {missing or unexpected}")
                 model.eval()
                 return model
             except Exception as exc:  # noqa: BLE001
@@ -270,14 +323,6 @@ def _demo_temp_k(lat: float) -> float:
     return round(float(base_k), 2)
 
 
-def _demo_soil(lat: float, lon: float) -> float:
-    """Soil moisture prior: tropical wetter, arid zones drier."""
-    base = 0.025
-    tropical = 0.015 * math.cos(math.radians(lat * 2.0))
-    lon_var = 0.005 * math.sin(math.radians(lon))
-    return float(np.clip(base + tropical + lon_var, 0.005, 0.080))
-
-
 def _demo_soil_vwc(lat: float, lon: float) -> float:
     """
     Volumetric surface soil moisture prior (m3/m3) for the V2 model, which is
@@ -313,144 +358,148 @@ def _demo_era5(lat: float, lon: float) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def get_live_features(lat: float, lon: float, crop: str) -> list[float]:
+def _open_data_enabled() -> bool:
+    """Open-Meteo / Planetary Computer fallback; TERRAVISION_OPEN_DATA=0 turns it off."""
+    return os.getenv("TERRAVISION_OPEN_DATA", "1") != "0"
+
+
+def _demo_month(lat: float, lon: float, crop: str, index: int) -> list[float]:
+    """Location-aware synthetic [NDVI, temp_K, soil_m3_m3] for month ``index`` (0-5)."""
+    phase = math.sin(math.radians(index * 60))
+    ndvi = float(np.clip(_demo_ndvi(lat, lon, crop) + 0.04 * phase, 0.02, 0.88))
+    temp_k = float(_demo_temp_k(lat) + 2.0 * phase)
+    soil = float(np.clip(_demo_soil_vwc(lat, lon) + 0.02 * phase, 0.05, 0.45))
+    return [ndvi, temp_k, soil]
+
+
+def _gee_months(lat: float, lon: float, months: list) -> dict:
     """
-    V1 — return [NDVI, temperature_K, soil_moisture] for (lat, lon).
-    Tries live Sentinel-2 via GEE; falls back to location-aware demo priors.
+    Monthly Sentinel-2 NDVI (1 km square) and ERA5-Land temperature and surface
+    soil moisture from Earth Engine. Missing values are None.
     """
+    import ee
+
+    point = ee.Geometry.Point([lon, lat])
+    buf = point.buffer(500)
+    out: dict = {}
+    for y, m in months:
+        mn_start = f"{y}-{m:02d}-01"
+        ny, nm = (y, m + 1) if m < 12 else (y + 1, 1)
+        mn_end = f"{ny}-{nm:02d}-01"
+        s2 = (
+            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+            .filterBounds(buf)
+            .filterDate(mn_start, mn_end)
+            .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
+            .select(["B4", "B8"])
+            .median()
+        )
+        ndvi = (
+            s2.normalizedDifference(["B8", "B4"])
+            .reduceRegion(
+                reducer=ee.Reducer.mean(), geometry=buf, scale=10, maxPixels=1e6
+            )
+            .get("nd")
+            .getInfo()
+        )
+        climate = (
+            ee.ImageCollection("ECMWF/ERA5_LAND/MONTHLY_AGGR")
+            .filterDate(mn_start, mn_end)
+            .select(["temperature_2m", "volumetric_soil_water_layer_1"])
+            .mean()
+            .reduceRegion(
+                reducer=ee.Reducer.mean(),
+                geometry=point.buffer(10_000),
+                scale=11_132,
+                maxPixels=1e6,
+            )
+            .getInfo()
+            or {}
+        )
+        out[(y, m)] = {
+            "ndvi": ndvi,
+            "temp_k": climate.get("temperature_2m"),
+            "soil_m3_m3": climate.get("volumetric_soil_water_layer_1"),
+        }
+    return out
+
+
+def _source_label(sources: list[str]) -> str:
+    unique = sorted(set(sources))
+    return unique[0] if len(unique) == 1 else "mixed: " + ", ".join(unique)
+
+
+def fetch_sequence(
+    lat: float, lon: float, crop: str, harvest_month: int | None = None
+) -> tuple[list[list[float]], dict]:
+    """
+    The model input for one location: 6 months [[NDVI, temp_K, soil_m3_m3]],
+    oldest first, ending in the most recent harvest month (as in training).
+
+    Each value comes from the first source that has it:
+    Earth Engine → Open-Meteo / Planetary Computer → location-aware demo prior.
+    Returns (sequence, {"ndvi": source, "climate": source, "window": {...}}).
+    """
+    from terravision import opendata
+
+    months = opendata.season_window(lat, crop, harvest_month)
+    ndvi: dict = {}
+    climate: dict = {}
+    ndvi_src: dict = {}
+    clim_src: dict = {}
+
     if _gee_available():
         try:
-            from datetime import date, timedelta
-
-            import ee
-
-            end = date.today()
-            start = end - timedelta(days=365)
-            point = ee.Geometry.Point([lon, lat])
-            buf = point.buffer(500)
-
-            s2 = (
-                ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-                .filterBounds(buf)
-                .filterDate(str(start), str(end))
-                .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
-                .select(["B4", "B8"])
-                .median()
-            )
-            ndvi_img = s2.normalizedDifference(["B8", "B4"])
-            ndvi_val = (
-                ndvi_img.reduceRegion(
-                    reducer=ee.Reducer.mean(), geometry=buf, scale=10, maxPixels=1e6
-                )
-                .get("nd")
-                .getInfo()
-            )
-
-            if ndvi_val is None:
-                raise ValueError("NDVI returned None — cloud cover or no imagery")
-
-            ndvi = float(np.clip(ndvi_val, 0.0, 1.0))
-            temp_k = float(CROP_PARAMS[crop]["temp_K"])
-            moisture = float(CROP_PARAMS[crop]["moisture"])
-            return [ndvi, temp_k, moisture]
-
+            for key, v in _gee_months(lat, lon, months).items():
+                if v["ndvi"] is not None:
+                    ndvi[key], ndvi_src[key] = float(v["ndvi"]), "earth-engine"
+                if v["temp_k"] is not None and v["soil_m3_m3"] is not None:
+                    climate[key] = {"temp_k": v["temp_k"], "soil_m3_m3": v["soil_m3_m3"]}
+                    clim_src[key] = "earth-engine"
         except Exception as exc:
-            print(f"[TerraVision] GEE V1 fallback: {exc}")
+            print(f"[TerraVision] Earth Engine features failed: {exc}")
 
-    # ── Demo fallback — location-aware (FIX-1) ──────────────────────────────
-    ndvi = _demo_ndvi(lat, lon, crop)
-    temp_k = _demo_temp_k(lat)
-    moisture = _demo_soil(lat, lon)
-    return [ndvi, temp_k, moisture]
+    if _open_data_enabled():
+        missing_clim = [k for k in months if k not in climate]
+        if missing_clim:
+            for key, v in opendata.open_meteo_monthly(lat, lon, missing_clim).items():
+                climate[key], clim_src[key] = v, "open-meteo"
+        missing_ndvi = [k for k in months if k not in ndvi]
+        if missing_ndvi:
+            for key, v in opendata.planetary_ndvi_monthly(lat, lon, missing_ndvi).items():
+                ndvi[key], ndvi_src[key] = v, "planetary-computer"
+
+    seq: list[list[float]] = []
+    for i, key in enumerate(months):
+        demo = _demo_month(lat, lon, crop, i)
+        n = float(np.clip(ndvi[key], 0.0, 1.0)) if key in ndvi else demo[0]
+        c = climate.get(key)
+        t = float(c["temp_k"]) if c else demo[1]
+        sm = float(c["soil_m3_m3"]) if c else demo[2]
+        seq.append([n, t, sm])
+        ndvi_src.setdefault(key, "demo")
+        clim_src.setdefault(key, "demo")
+
+    sources = {
+        "ndvi": _source_label([ndvi_src[k] for k in months]),
+        "climate": _source_label([clim_src[k] for k in months]),
+        "window": opendata.window_label(months),
+    }
+    return seq, sources
 
 
-def get_live_features_v2(lat: float, lon: float, crop: str) -> list[list[float]]:
-    """
-    V2 — return a 6-month sequence [[NDVI, temp_K, soil_m3_m3] × 6], oldest first.
-    Live: monthly Sentinel-2 NDVI plus ERA5-Land monthly temperature and surface
-    soil moisture via GEE. Falls back to a location-aware synthetic sequence.
-    """
-    if _gee_available():
-        try:
-            from datetime import date
+def get_live_features_v2(
+    lat: float, lon: float, crop: str, harvest_month: int | None = None
+) -> list[list[float]]:
+    """V2 input: 6 months of [NDVI, temp_K, soil_m3_m3] ending at harvest, oldest first."""
+    return fetch_sequence(lat, lon, crop, harvest_month)[0]
 
-            import ee
-            from dateutil.relativedelta import relativedelta
 
-            point = ee.Geometry.Point([lon, lat])
-            buf = point.buffer(500)
-            seq: list[list[float]] = []
-
-            today = date.today()
-            for m in range(5, -1, -1):  # 6 months: oldest first
-                mn_start = today - relativedelta(months=m + 1)
-                mn_end = today - relativedelta(months=m)
-                s2 = (
-                    ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-                    .filterBounds(buf)
-                    .filterDate(str(mn_start), str(mn_end))
-                    .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
-                    .select(["B4", "B8"])
-                    .median()
-                )
-                ndvi_img = s2.normalizedDifference(["B8", "B4"])
-                ndvi_val = (
-                    ndvi_img.reduceRegion(
-                        reducer=ee.Reducer.mean(), geometry=buf, scale=10, maxPixels=1e6
-                    )
-                    .get("nd")
-                    .getInfo()
-                )
-
-                # A fully clouded month returns None. Use the location prior
-                # instead of 0.0, which the model would read as bare soil.
-                if ndvi_val is None:
-                    ndvi_val = _demo_ndvi(lat, lon, crop)
-                ndvi = float(np.clip(ndvi_val, 0.0, 1.0))
-
-                # The model is trained on each month's measured temperature and
-                # surface soil moisture, so read them from ERA5-Land for the
-                # same month instead of using fixed per-crop values.
-                climate = (
-                    ee.ImageCollection("ECMWF/ERA5_LAND/MONTHLY_AGGR")
-                    .filterDate(str(mn_start), str(mn_end))
-                    .select(["temperature_2m", "volumetric_soil_water_layer_1"])
-                    .mean()
-                    .reduceRegion(
-                        reducer=ee.Reducer.mean(),
-                        geometry=point.buffer(10_000),
-                        scale=11_132,
-                        maxPixels=1e6,
-                    )
-                    .getInfo()
-                    or {}
-                )
-                temp_k = climate.get("temperature_2m") or _demo_temp_k(lat)
-                moisture = climate.get("volumetric_soil_water_layer_1")
-                if moisture is None:
-                    moisture = _demo_soil_vwc(lat, lon)
-                seq.append([ndvi, float(temp_k), float(moisture)])
-
-            if len(seq) == 6:
-                return seq
-            raise ValueError(f"Only {len(seq)} months returned")
-
-        except Exception as exc:
-            print(f"[TerraVision] GEE V2 fallback: {exc}")
-
-    # ── Demo fallback — 6-month synthetic sequence ───────────────────────────
-    base_ndvi = _demo_ndvi(lat, lon, crop)
-    base_tk = _demo_temp_k(lat)
-    base_soil = _demo_soil_vwc(lat, lon)
-    seq = []
-    for month_offset in range(6):
-        # Add realistic month-to-month variation
-        phase = math.sin(math.radians(month_offset * 60))
-        ndvi = float(np.clip(base_ndvi + 0.04 * phase, 0.02, 0.88))
-        temp_k = float(base_tk + 2.0 * phase)
-        soil = float(np.clip(base_soil + 0.02 * phase, 0.05, 0.45))
-        seq.append([ndvi, temp_k, soil])
-    return seq
+def get_live_features(
+    lat: float, lon: float, crop: str, harvest_month: int | None = None
+) -> list[float]:
+    """V1 input: [NDVI, temp_K, soil_m3_m3] for the harvest month (last month of V2)."""
+    return get_live_features_v2(lat, lon, crop, harvest_month)[-1]
 
 
 def get_era5_features(lat: float, lon: float) -> dict:
@@ -497,6 +546,13 @@ def get_era5_features(lat: float, lon: float) -> dict:
 
         except Exception as exc:
             print(f"[TerraVision] ERA5 fallback: {exc}")
+
+    if _open_data_enabled():
+        from terravision import opendata
+
+        recent = opendata.open_meteo_recent(lat, lon)
+        if recent:
+            return recent
 
     return _demo_era5(lat, lon)
 
@@ -635,15 +691,17 @@ def mc_dropout_confidence(
     point_estimate: float | None = None,
 ) -> ConfidenceResult:
     """
-    Estimate prediction uncertainty via Monte Carlo Dropout.
+    Estimate prediction uncertainty: Monte Carlo Dropout, widened by the model's
+    conformal calibration when it has one.
 
     Each stochastic pass gives a raw model output. ``to_yield`` converts a raw
-    output into the reported unit (t/ha, after NDVI scaling and the ERA5
-    correction), so the std and the 95% CI are in the same unit as the yield
-    shown to the user. Without it the numbers stay in raw model units.
+    output into the reported unit (t/ha), so the std and the 95% CI are in the
+    same unit as the yield shown to the user. Without it the numbers stay in raw
+    model units and no calibration is applied.
 
     The interval is centred on ``point_estimate`` (the deterministic yield)
-    when given, so it always contains the reported yield.
+    when given, so it always contains the reported yield. Confidence is
+    100 x (1 - half-width / yield): a ±40% interval gives 60%.
     """
     convert = to_yield or (lambda r: r)
     samples: list[float] = []
@@ -661,19 +719,30 @@ def mc_dropout_confidence(
     centre = float(arr.mean()) if point_estimate is None else float(point_estimate)
     std_y = float(arr.std())
 
-    # Coefficient of variation → confidence (lower spread = higher confidence)
-    cv = std_y / (abs(centre) + 1e-6)
-    raw_conf = max(0.0, 1.0 - cv) * 100.0
-    conf = float(np.clip(raw_conf, CONFIDENCE_FLOOR, 99.9))
+    # MC Dropout alone only measures how much the model wobbles, and on held-out
+    # years its "95%" interval held the true yield about 1 time in 4. A model
+    # trained with conformal calibration stores how wide the interval must be
+    # (relative to the yield) to cover real errors; use that when it is larger.
+    rel = float(getattr(model, "ci_rel_halfwidth", torch.zeros(())))
+    power = float(getattr(model, "ci_power", torch.ones(())))
+    if to_yield is not None and rel > 0:
+        half_width = max(rel * abs(centre) ** power, 1.96 * std_y)
+        std_y = half_width / 1.96
+    else:
+        half_width = 1.96 * std_y
+
+    # Narrower interval relative to the yield = higher confidence
+    raw_conf = max(0.0, 1.0 - half_width / (abs(centre) + 1e-6)) * 100.0
+    conf = float(np.clip(raw_conf, 0.0, 99.9))
 
     return ConfidenceResult(
         confidence_pct=round(conf, 1),
         std_yield=round(std_y, 4),
         # A yield cannot be negative; raw model units (no to_yield) can be.
         ci_95_lower=round(
-            max(0.0, centre - 1.96 * std_y) if to_yield else centre - 1.96 * std_y, 4
+            max(0.0, centre - half_width) if to_yield else centre - half_width, 4
         ),
-        ci_95_upper=round(centre + 1.96 * std_y, 4),
+        ci_95_upper=round(centre + half_width, 4),
         n_passes=n_passes,
     )
 
@@ -683,11 +752,19 @@ def mc_dropout_confidence(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def get_features(model: nn.Module, lat: float, lon: float, crop: str) -> list:
+def get_features_with_sources(
+    model: nn.Module, lat: float, lon: float, crop: str, harvest_month: int | None = None
+) -> tuple[list, dict]:
+    """Features in the shape the model expects, plus where each input came from."""
+    seq, sources = fetch_sequence(lat, lon, crop, harvest_month)
+    return (seq if is_v2(model) else seq[-1]), sources
+
+
+def get_features(
+    model: nn.Module, lat: float, lon: float, crop: str, harvest_month: int | None = None
+) -> list:
     """Fetch features in the shape the loaded model expects (V1 vector or V2 sequence)."""
-    if is_v2(model):
-        return get_live_features_v2(lat, lon, crop)
-    return get_live_features(lat, lon, crop)
+    return get_features_with_sources(model, lat, lon, crop, harvest_month)[0]
 
 
 def current_ndvi(features: list) -> float:
@@ -703,24 +780,27 @@ def predict_yield(
     crop: str,
     era5: dict,
     n_passes: int = 20,
+    lat: float | None = None,
+    lon: float | None = None,
 ) -> tuple[float, float, float, ConfidenceResult]:
     """
     Run the model on prepared features.
     Returns (ndvi, base_yield_t_ha, era5_adjusted_yield_t_ha, confidence).
+    Models trained with location inputs need ``lat`` and ``lon``.
     """
     ndvi = current_ndvi(features)
+    if uses_location(model):
+        if lat is None or lon is None:
+            raise ValueError("This model needs lat and lon to make a prediction")
+        features = with_location(model, features, lat, lon)
     tensor = torch.tensor([features], dtype=torch.float32)
-    # The V2 model is trained on real yields and already sees monthly temperature
-    # and soil moisture. On held-out years the extra hand-made ERA5 correction
-    # made it far less accurate (R2 0.74 -> -1.0, see models/training_stats.json),
-    # so it is only applied to the legacy synthetic V1 model.
-    apply_era5 = not is_v2(model)
 
+    # Both models are trained on real yields and already see temperature and soil
+    # moisture. On held-out years the extra hand-made ERA5 correction made the V2
+    # model far less accurate (R2 0.74 -> -1.0, see models/training_stats.json),
+    # so it is not applied to model output; ``era5`` is kept for reporting.
     def to_yield(raw: float) -> float:
-        base = compute_yield(raw, ndvi, crop)
-        if not apply_era5:
-            return base
-        return era5_yield_adjustment(base, era5["temp_c"], era5["precip_mm_month"], crop)
+        return compute_yield(raw, ndvi, crop)
 
     with _INFER_LOCK, torch.no_grad():
         model.eval()

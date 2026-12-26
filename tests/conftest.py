@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Inject test credentials before any module imports
 os.environ.setdefault("TERRAVISION_API_KEY", "pytest-key-xyz789")
 os.environ.setdefault("TERRAVISION_ENV", "development")
+# Tests never call Open-Meteo or the Planetary Computer; opendata tests mock them.
+os.environ["TERRAVISION_OPEN_DATA"] = "0"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -61,6 +63,11 @@ def all_crops() -> list[str]:
 # ─────────────────────────────────────────────────────────────────────────────
 _MOCK_FEATURES = [0.55, 291.5, 0.025]
 _MOCK_FEATURES_V2 = [[0.55, 291.5, 0.025]] * 6  # V2 format (6×3)
+_MOCK_SOURCES = {
+    "ndvi": "earth-engine",
+    "climate": "earth-engine",
+    "window": {"start": "2026-01", "end": "2026-06"},
+}
 _MOCK_ERA5 = {"temp_c": 20.5, "precip_mm_month": 62.3, "source": "era5-land"}
 _MOCK_TILE_URL = "https://earthengine.googleapis.com/v1alpha/projects/earthengine-legacy/maps/mock-id/tiles/{z}/{x}/{y}"
 
@@ -87,7 +94,7 @@ def api_client():
         patch("api._MODEL_READY", True),
         patch("api._GEE_READY", True),
         patch("api._IS_V2", True),  # Force V2 code path
-        patch("api.get_live_features_v2", return_value=_MOCK_FEATURES_V2),
+        patch("api.fetch_sequence", return_value=(_MOCK_FEATURES_V2, _MOCK_SOURCES)),
         patch("api.get_era5_features", return_value=_MOCK_ERA5),
         patch("api.get_ndvi_tile_url", return_value=_MOCK_TILE_URL),
     ):

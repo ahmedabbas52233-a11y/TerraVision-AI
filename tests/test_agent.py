@@ -35,6 +35,15 @@ class TestValidation:
     def test_invalid_args_rejected(self, args):
         assert loop._validate_predict_args(args)
 
+    @pytest.mark.parametrize("month", [0, 13, 4.5, "April"])
+    def test_invalid_harvest_month_rejected(self, month):
+        args = {"lat": 31.5, "lon": 74.3, "crop": "Wheat", "harvest_month": month}
+        assert "harvest_month" in loop._validate_predict_args(args)
+
+    def test_valid_harvest_month_accepted(self):
+        args = {"lat": 31.5, "lon": 74.3, "crop": "Wheat", "harvest_month": 4}
+        assert loop._validate_predict_args(args) is None
+
     def test_non_numeric_coordinates_do_not_crash(self):
         err = loop._validate_predict_args({"lat": "north", "lon": "74", "crop": "Wheat"})
         assert "must be numbers" in err

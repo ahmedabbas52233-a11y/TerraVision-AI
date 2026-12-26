@@ -19,10 +19,10 @@ from terravision.core import (
     compute_yield,
     current_ndvi,
     era5_yield_adjustment,
+    fetch_sequence,
     get_era5_features,
-    get_features,
-    get_live_features,
     get_ndvi_tile_url,
+    is_v2,
     load_model,
     ndvi_status,
     predict_yield,
@@ -382,13 +382,15 @@ with col_left:
         # Step 1 — Sentinel-2 features
         with progress.container(), st.spinner("🛰️ Step 1/4 — Querying Sentinel-2 NDVI …"):
             # The shipped V2 checkpoint needs a 6-month sequence; V1 needs one vector.
-            features = (
-                get_features(model, lat, lon, crop)
-                if model is not None
-                else get_live_features(lat, lon, crop)
-            )
+            sequence, sources = fetch_sequence(lat, lon, crop)
+            features = sequence if model is not None and is_v2(model) else sequence[-1]
             st.session_state["features"] = features
         st.success(f"✅ Step 1 done — NDVI: {current_ndvi(features):.4f}")
+        st.caption(
+            f"Season {sources['window']['start']} to {sources['window']['end']} "
+            f"(6 months ending at harvest) · NDVI: {sources['ndvi']} · "
+            f"climate: {sources['climate']}"
+        )
 
         # Step 2 — ERA5 climate
         with (
@@ -422,7 +424,7 @@ with col_left:
         with progress.container(), st.spinner("⚡ Step 4/4 — Running ST-Transformer …"):
             if model is not None:
                 ndvi, yield_base, yield_adj, conf_result = predict_yield(
-                    model, features, crop, era5, n_passes=15
+                    model, features, crop, era5, n_passes=15, lat=lat, lon=lon
                 )
             else:
                 # [FIX-C] synthetic inference — no checkpoint needed
