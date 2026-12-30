@@ -1,10 +1,10 @@
-# 🛰️ TerraVision AI
+# TerraVision AI
 
 <div align="center">
 
-**A satellite-native crop intelligence pipeline: a Spatio-Temporal Transformer for yield
-forecasting, live Sentinel-2/ERA5 ingestion via Google Earth Engine, IPCC-aligned carbon
-estimation, a production FastAPI backend, and an LLM tool-calling agent layer on top.**
+**Crop yield forecasting from satellite and climate data: a spatio-temporal Transformer trained
+on 208,378 real wheat and maize harvests, Sentinel-2 and ERA5 inputs, IPCC-based carbon
+estimates, a FastAPI backend, and an LLM agent that calls the pipeline as a tool.**
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
@@ -20,52 +20,50 @@ estimation, a production FastAPI backend, and an LLM tool-calling agent layer on
 
 ---
 
-## What this project actually is
+## What this project is
 
-TerraVision AI is a research-grade **prototype**, not a validated production system. It
-demonstrates an end-to-end ML engineering pipeline:
+TerraVision AI is a **prototype**, not a validated production system. It has four parts:
 
 1. A small Spatio-Temporal Transformer (~25K params) trained on **real reported yields**:
    208,378 region-years of wheat and maize in 43 countries from the full CY-Bench benchmark,
    with NDVI, temperature and soil moisture for the 6 months before harvest, plus the field's
    location. On years it never saw it reaches R² 0.67, and on regions it never saw R² 0.80
-   (see [Model Evaluation](#-model-evaluation)), with clear limits listed there.
+   (see [Model Evaluation](#model-evaluation)), with clear limits listed there.
 2. A live satellite/climate data pipeline: Google Earth Engine when configured, otherwise free
    keyless open data (Sentinel-2 from the Microsoft Planetary Computer, ERA5-Land from
    Open-Meteo), with a labeled fallback to demo values. Each response says which source fed
    each input.
-3. A production-shaped FastAPI backend: rate limiting, API-key auth, async I/O, Pydantic v2
+3. A FastAPI backend with rate limiting, API-key auth, async I/O, Pydantic v2
    schemas, auto-generated OpenAPI docs, MC Dropout uncertainty with conformal calibration.
-4. **New:** an LLM tool-calling agent (Groq / Llama 3.3 70B) that lets you ask natural-language
+4. An LLM tool-calling agent (Groq / Llama 3.3 70B) that lets you ask natural-language
    questions about a field, which calls the real pipeline as a tool and reasons over the actual
    returned numbers, with guardrails against fabrication and an automated eval suite.
 
-Every claim below is described at the level of confidence it actually deserves. Where something
-is a placeholder, a fallback, or a known gap, it's labeled as such rather than glossed over.
+Placeholders, fallbacks and known gaps are labelled as such in the sections below.
 
 ---
 
-## 📋 Table of Contents
+## Contents
 
-- [System Architecture](#-system-architecture)
-- [Model Architecture](#-model-architecture)
-- [Installation](#-installation)
-- [REST API](#-rest-api)
-- [🤖 LLM Agent Layer](#-llm-agent-layer)
-- [Carbon Sequestration Module](#-carbon-sequestration-module)
-- [NDVI Health Classification](#-ndvi-health-classification)
-- [Model Evaluation](#-model-evaluation)
-- [Known Issues / Honest Limitations](#-known-issues--honest-limitations)
-- [Security Notes](#-security-notes)
-- [Version History](#-version-history)
-- [Contributing](#-contributing)
-- [Author](#-author)
-- [License](#-license)
-- [Disclaimer](#-disclaimer)
+- [System Architecture](#system-architecture)
+- [Model Architecture](#model-architecture)
+- [Installation](#installation)
+- [REST API](#rest-api)
+- [LLM Agent Layer](#llm-agent-layer)
+- [Carbon Sequestration Module](#carbon-sequestration-module)
+- [NDVI Health Classification](#ndvi-health-classification)
+- [Model Evaluation](#model-evaluation)
+- [Known limitations](#known-limitations)
+- [Security Notes](#security-notes)
+- [Version History](#version-history)
+- [Contributing](#contributing)
+- [Author](#author)
+- [License](#license)
+- [Disclaimer](#disclaimer)
 
 ---
 
-## 🏗️ System Architecture
+## System Architecture
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -91,7 +89,7 @@ Both the real inference path and the GEE data path have **transparent fallback m
 
 ---
 
-## 🧠 Model Architecture
+## Model Architecture
 
 ```python
 class TerraVisionTransformer(torch.nn.Module):
@@ -120,12 +118,12 @@ class TerraVisionTransformer(torch.nn.Module):
 | **Total Trainable Parameters** | - | **25,089** |
 
 A V2 variant (`TerraVisionTransformerV2`) extends this to a 6-month time-series input with
-temporal attention, rather than a single observation. V2 also stores the input scaling it was
+temporal attention, not a single observation. V2 also stores the input scaling it was
 trained with, and it is the model the API and the Streamlit app load.
 
 ---
 
-## 📈 Model Evaluation
+## Model Evaluation
 
 The V2 model is trained on **real data** from
 [CY-Bench](https://doi.org/10.5194/essd-18-3997-2026) (Paudel, Kallenberg et al., 2026): official
@@ -180,7 +178,7 @@ python -m terravision.train_real                    # or: the public sample (Spa
 
 ---
 
-## ⚙️ Installation
+## Installation
 
 ```bash
 # 1. Clone
@@ -209,13 +207,13 @@ python -m uvicorn api:app --reload
 streamlit run app.py
 ```
 
-**Windows note:** use `127.0.0.1` rather than `localhost` when configuring `TERRAVISION_BASE_URL`
+**Windows note:** use `127.0.0.1`, not `localhost`, when configuring `TERRAVISION_BASE_URL`
 - Windows can resolve `localhost` to IPv6 first, causing spurious connection failures against an
 IPv4-only server.
 
 ---
 
-## 🔌 REST API
+## REST API
 
 Full OpenAPI docs auto-generated at **`/v1/docs`**.
 
@@ -258,7 +256,7 @@ minutes.
 
 ---
 
-## 🧪 Testing
+## Testing
 
 ```bash
 pip install -r requirements.txt
@@ -272,7 +270,7 @@ and pull request, and fails below 70% coverage.
 
 ---
 
-## 🤖 LLM Agent Layer
+## LLM Agent Layer
 
 An agentic layer on top of `/v1/predict`: ask natural-language questions about crop yield, and
 the agent calls the real pipeline as a tool, then reasons over the actual returned data -
@@ -285,7 +283,7 @@ backend runs (satellite + climate + yield + uncertainty) → LLM synthesizes a g
 citing the tool's actual returned numbers.
 
 ### Guardrails
-- Refuses unsupported crop types rather than guessing a substitute
+- Refuses unsupported crop types instead of guessing a substitute
 - Asks for missing location/crop info instead of inventing coordinates
 - Validates lat/lon/crop client-side before hitting the real API
 - Won't retry an identical failing call twice
@@ -300,10 +298,9 @@ parameters, non-data questions, and multi-location reasoning.
 **Known limitation:** the invalid-coordinate case is intermittently flaky across repeated runs
 (observed 4-5 / 5 passing). LLM-generated tool arguments don't always relay the user's raw input
 verbatim: the model occasionally "corrects" malformed values before they reach client-side
-validation, rather than passing them through as-is. A more robust fix would pre-parse numeric
+validation. A better fix would pre-parse numeric
 fields from the user's raw text via regex, bypassing model-generated arguments for
-validation-critical parameters. Documented here as a known class of tool-calling reliability
-issue, not silently patched over.
+validation-critical parameters. This is a known weakness of LLM tool calling.
 
 ### Run it
 ```bash
@@ -318,7 +315,7 @@ Requires `GROQ_API_KEY` in `.env` (free tier at console.groq.com).
 
 ---
 
-## ☁️ Carbon Sequestration Module
+## Carbon Sequestration Module
 
 **IPCC 2006 Volume 4 (AFOLU) formula:**
 ```
@@ -336,7 +333,7 @@ evaluated above, with the limits listed there.
 
 ---
 
-## 🌿 NDVI Health Classification
+## NDVI Health Classification
 
 | NDVI Range | Classification | Recommended Action |
 |---|---|---|
@@ -347,10 +344,13 @@ evaluated above, with the limits listed there.
 
 ---
 
-## ⚠️ Known Issues / Honest Limitations
+## Known limitations
 
-- **Limited training data.** Two crops in two European countries. The model has not been tested
-  on other regions, such as South Asia; see [Model Evaluation](#-model-evaluation).
+- **Two crops, uneven coverage.** Only wheat and maize, and Brazil and the US make up most of
+  the 43 countries. Some countries score close to zero; see [Model Evaluation](#model-evaluation).
+- **Recent years run low.** In a check on 400 harvests from the test years, predictions were
+  about 0.9 t/ha below the reported yield on average, likely because yields kept rising after
+  the training years.
 - **Open-data inputs are new.** Without Earth Engine the API reads Sentinel-2 and ERA5-Land
   from free open services. That code is tested offline (including real GeoTIFF reads) but has
   had little live use; run `python -m terravision.opendata` to check it from your machine. If
@@ -360,7 +360,7 @@ evaluated above, with the limits listed there.
 - **Harvest month defaults are rough.** One month per crop and hemisphere cannot fit every
   region; pass `harvest_month` when you know it. A forecast for a season still in progress is
   not supported: the model always reads the last completed season.
-- **Agent eval flakiness**: see [LLM Agent Layer](#-llm-agent-layer) above.
+- **Agent eval flakiness**: see [LLM Agent Layer](#llm-agent-layer) above.
 
 **Resolved:** `train.py` was previously out of sync with `core.py` (referenced a removed
 `YIELD_MAX` constant and an outdated model layer/`ConfidenceResult` shape), so committed
@@ -372,7 +372,7 @@ degradation path (e.g. if a checkpoint file goes missing), not as the primary co
 
 ---
 
-## 🔒 Security Notes
+## Security Notes
 
 - API key comparison uses constant-time comparison (`hmac.compare_digest`) to avoid timing
   side-channels.
@@ -380,12 +380,12 @@ degradation path (e.g. if a checkpoint file goes missing), not as the primary co
  the app refuses to start with the default key set in a non-development environment.
 - CORS is locked to explicit origins outside development mode.
 - `.env` is git-ignored; use `.env.example` as a template and never commit real secrets.
-- Docker deployments should use `--env-file` rather than passing secrets as inline `-e` flags
+- Docker deployments should use `--env-file` instead of passing secrets as inline `-e` flags
   (inline flags leak into shell history and process listings).
 
 ---
 
-## 📦 Experimental Setup
+## Experimental Setup
 
 | Parameter | Value |
 | --- | --- |
@@ -398,42 +398,44 @@ degradation path (e.g. if a checkpoint file goes missing), not as the primary co
 
 ---
 
-## 🆕 Version History
+## Version History
 
-**v3.0.0**: ERA5-Land climate correction, FastAPI REST wrapper, NDVI heatmap tile layer,
-`core.py` refactor (shared logic for `app.py`/`api.py`). *(Introduced the train/core drift
-documented above.)*
-**v3.1.0 (this update)**: LLM tool-calling agent layer with guardrails and automated eval;
-mock-inference fallback for graceful degradation; security hardening (constant-time key
-comparison, fail-closed default key); README rewritten for accuracy.
-**v2.0**: GELU activation, dropout, Xavier init, Soybean support, `weights_only=True` security
-fix (CVE-2024-40715).
+- **v3.2.0**: retrained on the full CY-Bench benchmark (208,378 region-years, 43 countries) with
+  location as an input; free open-data inputs when Earth Engine is not set up; split-conformal
+  95% intervals.
+- **v3.1.0**: LLM tool-calling agent with guardrails and an automated eval; mock-inference
+  fallback if a checkpoint is missing; security fixes (constant-time key comparison, fail-closed
+  default key).
+- **v3.0.0**: ERA5-Land climate correction, FastAPI REST wrapper, NDVI heatmap tile layer,
+  `core.py` refactor shared by `app.py` and `api.py` (this caused the train/core drift described
+  above, since fixed).
+- **v2.0**: GELU activation, dropout, Xavier init, soybean support, `weights_only=True` fix
+  (CVE-2024-40715).
 
 ---
 
-## 🤝 Contributing
+## Contributing
 
-**Good first issues:** training on the full CY-Bench dataset (29 countries), CSV
-batch-processing mode, time-series NDVI charting, regex-based argument pre-validation for the
+**Good first issues:** CSV batch-processing mode, time-series NDVI charting, regex-based argument pre-validation for the
 agent layer. Please run the tests above before opening a pull request.
 
 ---
 
-## 👤 Author
+## Author
 
 **Ahmad Abbas Hussain**: AI & Full-Stack Developer
 [Email](mailto:ahmedabbas52233@gmail.com) · [LinkedIn](https://www.linkedin.com/in/ahmadabbashussain/) · [GitHub](https://github.com/ahmedabbas52233-a11y)
 
 ---
 
-## 📜 License
+## License
 
 Licensed under **Creative Commons Attribution 4.0 International**. Free to share and adapt with
 appropriate credit. Commercial enquiries: [ahmedabbas52233@gmail.com](mailto:ahmedabbas52233@gmail.com)
 
 ---
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 > **RESEARCH & EDUCATIONAL USE ONLY.** TerraVision AI is a research prototype trained on real
 > wheat and maize yields from 43 countries. Yield predictions and carbon estimates are **not
